@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAD AI — планировки для AutoCAD</title>
+<meta name="description" content="Опишите дом словами — ИИ начертит план этажа со стенами, дверями, окнами, мебелью и размерами. Скачайте DXF или скрипт для AutoCAD.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8743b'/%3E%3Cpath d='M8 24V8h16v16H8zm0-8h9m0-8v16' stroke='%23fff' stroke-width='2.4' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">✳</span><b>CAD AI</b><span class="sub">планировки для AutoCAD</span></div>
+  <nav class="actions">
+    <button id="btn-dxf" class="primary" title="Открыть в AutoCAD: Файл → Открыть → .dxf">⬇ DXF для AutoCAD</button>
+    <button id="btn-scr" title="AutoCAD: команда СЦЕНАРИЙ / SCRIPT">⬇ Скрипт .scr</button>
+    <button id="btn-png">⬇ PNG</button>
+    <button id="btn-print">🖶 Печать</button>
+    <button id="btn-help" class="ghost">?</button>
+  </nav>
+</header>
+
+<main class="layout">
+  <aside class="panel">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="ai">✳ ИИ-архитектор</button>
+      <button class="tab" data-tab="quick">Генератор</button>
+      <button class="tab" data-tab="rooms">Помещения</button>
+    </div>
+
+    <section class="tabpane active" id="tab-ai">
+      <label class="lbl">Опишите дом или что изменить</label>
+      <textarea id="ai-prompt" rows="6" placeholder="Например: одноэтажный дом 12×15 м, прихожая, кухня-гостиная с выходом на террасу, 3 спальни, у мастер-спальни своя ванная, гардеробная, котельная и гараж на одну машину"></textarea>
+      <div class="chips">
+        <button class="chip" data-p="Дом 10×12 м: прихожая, кухня-гостиная 35 м², 2 спальни, ванная, санузел, котельная, терраса у гостиной">Дом 10×12</button>
+        <button class="chip" data-p="Двухкомнатная квартира 60 м²: прихожая, коридор, кухня 10 м², гостиная, спальня, совмещённый санузел, кладовая">Квартира 60 м²</button>
+        <button class="chip" data-p="Барнхаус 8×16 м: прихожая, кухня-гостиная во всю ширину с террасой, 3 спальни, 2 ванные, постирочная">Барнхаус</button>
+        <button class="chip" data-p="Увеличь гостиную на 1 метр и добавь кабинет рядом с коридором">✎ изменить план</button>
+      </div>
+      <div class="row">
+        <select id="ai-model" title="Модель Claude">
+          <option value="claude-opus-5-5">Claude Opus 5.5</option>
+          <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
+          <option value="claude-haiku-5-5">Claude Haiku 5.5</option>
+        </select>
+        <label class="check"><input type="checkbox" id="ai-edit" checked> менять текущий</label>
+      </div>
+      <details class="key" id="key-box">
+        <summary>🔑 Ключ API Anthropic <span id="key-state"></span></summary>
+        <input id="ai-key" type="password" placeholder="sk-ant-..." autocomplete="off">
+        <p class="hint">Ключ хранится только в этом браузере и отправляется напрямую в Anthropic. Получить: console.anthropic.com → API Keys.</p>
+      </details>
+      <button id="ai-go" class="primary wide">✳ Начертить</button>
+      <div id="ai-status" class="status"></div>
+      <div id="ai-log" class="log"></div>
+    </section>
+
+    <section class="tabpane" id="tab-quick">
+      <p class="hint">Быстрая планировка без ИИ и без ключа.</p>
+      <div class="grid2">
+        <label>Спален<input type="number" id="q-bed" min="1" max="6" value="3"></label>
+        <label>Ванных<input type="number" id="q-bath" min="1" max="3" value="2"></label>
+        <label>Гостиная, м²<input type="number" id="q-liv" min="12" max="80" value="28"></label>
+        <label>Наружные стены, мм<input type="number" id="q-wall" min="150" max="700" step="10" value="400"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="q-kl" checked> кухня-гостиная</label>
+      <label class="check"><input type="checkbox" id="q-garage" checked> гараж</label>
+      <label class="check"><input type="checkbox" id="q-terrace" checked> терраса</label>
+      <label class="check"><input type="checkbox" id="q-office"> кабинет</label>
+      <label class="check"><input type="checkbox" id="q-storage" checked> гардеробная</label>
+      <label class="check"><input type="checkbox" id="q-boiler" checked> котельная</label>
+      <button id="q-go" class="primary wide">Сгенерировать</button>
+    </section>
+
+    <section class="tabpane" id="tab-rooms">
+      <p class="hint">Перетаскивайте помещения мышью на чертеже (шаг 100 мм). Размеры — по осям стен, мм.</p>
+      <div id="room-list"></div>
+      <div class="row">
+        <button id="room-add">+ Помещение</button>
+        <button id="plan-save">Сохранить .json</button>
+        <label class="filebtn">Открыть .json<input type="file" id="plan-open" accept=".json"></label>
+      </div>
+    </section>
+
+    <section class="layers">
+      <div class="lbl">Слои</div>
+      <div id="layer-list"></div>
+    </section>
+  </aside>
+
+  <section class="stage">
+    <div class="viewbar">
+      <div class="seg">
+        <button data-mode="model" class="on">Модель</button>
+        <button data-mode="sheet">Лист</button>
+      </div>
+      <button id="btn-fit" title="Показать всё">⤢ Показать всё</button>
+      <span id="coords" class="coords"></span>
+    </div>
+    <canvas id="cv"></canvas>
+    <div class="cmdline">
+      <div id="cmd-hist" class="hist"></div>
+      <div class="prompt">Команда: <span id="cmd-cur"></span><span class="caret">▌</span></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="help">
+  <h2>Как открыть чертёж в AutoCAD</h2>
+  <ol>
+    <li><b>DXF.</b> Скачайте файл и откройте его в AutoCAD: <i>Файл → Открыть</i>, тип файла «DXF». Слои (стены, двери, окна, мебель, размеры, оси) уже настроены. Затем <i>Сохранить как → DWG</i>.</li>
+    <li><b>Скрипт .scr.</b> В пустом чертеже наберите команду <code>СЦЕНАРИЙ</code> (<code>SCRIPT</code>) и выберите файл. AutoCAD сам начертит план командами ЛИНИЯ, ПЛИНИЯ, ДУГА, РЗМЛИНЕЙНЫЙ, как на видео.</li>
+    <li><b>Печать.</b> Режим «Лист» показывает чертёж в чёрно-белом виде с рамкой и штампом, а кнопка «Печать» выводит его на принтер или в PDF.</li>
+  </ol>
+  <p>Единицы — миллиметры, масштаб размеров 1:100. Работает также в nanoCAD, BricsCAD, ZWCAD, LibreCAD.</p>
+  <form method="dialog"><button class="primary">Понятно</button></form>
+</dialog>
+
+<img id="print-img" alt="">
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
