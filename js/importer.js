@@ -157,18 +157,23 @@ export async function traceRaster(canvas, mmPerPx, drawScale, opt, onStatus) {
     const a = img[j + 3] / 255;
     gray[i] = 255 - a * (255 - (img[j] * 0.299 + img[j + 1] * 0.587 + img[j + 2] * 0.114));
   }
+  if (opt.invert) for (let i = 0; i < gray.length; i++) gray[i] = 255 - gray[i];
   const thr = opt.threshold > 0 ? opt.threshold : otsu(gray);
   const bin = new Uint8Array(W * H);
-  for (let i = 0; i < bin.length; i++) bin[i] = opt.invert ? gray[i] > thr : gray[i] < thr;
-  // гистерезис: бледные пиксели тонких линий присоединяем к уверенно тёмным
-  const weakThr = opt.invert ? thr - (thr - 0) * 0.6 : thr + (255 - thr) * 0.6;
-  const isWeak = opt.invert ? (v) => v > weakThr : (v) => v < weakThr;
-  for (let pass = 0; pass < 3; pass++) {
+  for (let i = 0; i < bin.length; i++) bin[i] = gray[i] < thr;
+  // гистерезис: бледные пиксели тонких сглаженных линий присоединяем к уверенно тёмным
+  const weakThr = thr + (255 - thr) * 0.8;
+  for (let pass = 0; pass < 6; pass++) {
     let grew = 0;
-    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
-      const i = y * W + x;
-      if (bin[i] || !isWeak(gray[i])) continue;
-      if (bin[i - 1] | bin[i + 1] | bin[i - W] | bin[i + W] | bin[i - W - 1] | bin[i - W + 1] | bin[i + W - 1] | bin[i + W + 1]) { bin[i] = 1; grew++; }
+    const fwd = pass % 2 === 0;
+    for (let yy = 1; yy < H - 1; yy++) {
+      const y = fwd ? yy : H - 1 - yy;
+      for (let xx = 1; xx < W - 1; xx++) {
+        const x = fwd ? xx : W - 1 - xx;
+        const i = y * W + x;
+        if (bin[i] || gray[i] >= weakThr) continue;
+        if (bin[i - 1] | bin[i + 1] | bin[i - W] | bin[i + W] | bin[i - W - 1] | bin[i - W + 1] | bin[i + W - 1] | bin[i + W + 1]) { bin[i] = 1; grew++; }
+      }
     }
     if (!grew) break;
   }
@@ -177,54 +182,400 @@ export async function traceRaster(canvas, mmPerPx, drawScale, opt, onStatus) {
   const k = mmPerPx * drawScale; // пиксель → мм натуры
   const P = (x, y) => [x * k, (H - y) * k];
   const ents = [];
-  const minRun = Math.max(8, Math.round(opt.minLenMm / (mmPerPx * drawScale)) || 12);
 
-  onStatus?.('Ищу горизонтальные и вертикальные линии…'); await tick();
+  // 1. Тексты (OCR): вставляем как TEXT и убираем их пиксели из трассировки
+  let nText = 0;
+  if (opt.ocr) {
+    const lines = await ocrLines(canvas, opt, onStatus);
+    for (const ln of lines) {
+      const pad = Math.max(2, Math.round(ln.h * 0.2));
+      eraseInside(bin, W, H, ln.box[0] - pad, ln.box[1] - pad, ln.box[2] + pad, ln.box[3] + pad);
+      ents.push({ t: 'text', l: 'IMP-TEXT', p: P(ln.p[0], ln.p[1]), h: ln.h * k, s: ln.text, rot: ln.rot, al: 'bl' });
+      nText++;
+    }
+  }
+
+  // 2. Стены: толстые горизонтальные и вертикальные полосы
+  onStatus?.('Ищу стены…'); await tick();
+  const minRun = 8;
   const hs = strokes(bin, W, H, minRun, true);
   const vs = strokes(bin, W, H, minRun, false);
-  const all = hs.concat(vs);
-  const th = all.map((s) => s.t).sort((a, b) => a - b);
+  const th = hs.concat(vs).map((s) => s.t).sort((a, b) => a - b);
   const med = th.length ? th[Math.floor(th.length / 2)] : 2;
-  const wallPx = Math.max(med * 2.2, 4);
-
-  const used = new Uint8Array(W * H);
-  const mark = (x0, y0, x1, y1) => {
-    for (let y = Math.max(0, y0 - 1); y <= Math.min(H - 1, y1 + 1); y++) for (let x = Math.max(0, x0 - 1); x <= Math.min(W - 1, x1 + 1); x++) used[y * W + x] = 1;
+  const wallPx = Math.max(med * 2.5, 5);
+  const thin = bin.slice();
+  const clear = (x0, y0, x1, y1) => {
+    for (let y = Math.max(0, y0); y <= Math.min(H - 1, y1); y++) thin.fill(0, y * W + Math.max(0, x0), y * W + Math.min(W - 1, x1) + 1);
   };
-  let nLines = 0, nWalls = 0;
-  for (const s of hs) {
-    mark(s.a, s.y0, s.b, s.y1);
-    if (s.t >= wallPx) { nWalls++; wallRect(ents, P(s.a, s.y1 + 1), P(s.b + 1, s.y0)); }
-    else { nLines++; const y = (s.y0 + s.y1 + 1) / 2; ents.push({ t: 'line', l: 'IMP-LINES', a: P(s.a, y), b: P(s.b + 1, y) }); }
-  }
-  for (const s of vs) {
-    mark(s.y0, s.a, s.y1, s.b);
-    if (s.t >= wallPx) { nWalls++; wallRect(ents, P(s.y0, s.b + 1), P(s.y1 + 1, s.a)); }
-    else { nLines++; const x = (s.y0 + s.y1 + 1) / 2; ents.push({ t: 'line', l: 'IMP-LINES', a: P(x, s.a), b: P(x, s.b + 1) }); }
-  }
+  let nWalls = 0;
+  for (const s of hs) if (s.t >= wallPx) { nWalls++; clear(s.a, s.y0, s.b, s.y1); wallRect(ents, P(s.a, s.y1 + 1), P(s.b + 1, s.y0)); }
+  for (const s of vs) if (s.t >= wallPx) { nWalls++; clear(s.y0, s.a, s.y1, s.b); wallRect(ents, P(s.y0, s.b + 1), P(s.y1 + 1, s.a)); }
+  // остатки по краям стен (сглаживание) не должны давать ложных линий
+  for (let i = 0; i < W * H; i++) if (thin[i] && !bin[i]) thin[i] = 0;
 
-  let nCurves = 0;
-  if (opt.curves) {
-    onStatus?.('Кривые, дуги и надписи: скелетизация…'); await tick();
-    const rest = new Uint8Array(W * H);
-    let cnt = 0;
-    for (let i = 0; i < rest.length; i++) if (bin[i] && !used[i]) { rest[i] = 1; cnt++; }
-    if (cnt) {
-      dilate(rest, W, H);
-      await thin(rest, W, H, onStatus);
-      const polys = traceSkeleton(rest, W, H);
-      for (const pl of polys) {
-        if (pl.length < 2) continue;
-        const len = pl.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pl[i - 1][0], p[1] - pl[i - 1][1]) : 0), 0);
-        if (len < 4) continue;
-        const simp = dp(pl, 0.9).map(([x, y]) => P(x + 0.5, y + 0.5));
+  // 3. Всё тонкое: скелет → полилинии → отрезки, дуги, окружности
+  onStatus?.('Скелетизация линий и дуг…'); await tick();
+  dilate(thin, W, H);
+  await thinZS(thin, W, H, onStatus);
+  let polys = traceSkeleton(thin, W, H).filter((p) => p.length >= 3);
+  onStatus?.('Сшиваю разрывы…'); await tick();
+  polys = joinPolylines(polys, Math.max(4, med * 2));
+  onStatus?.('Распознаю отрезки и дуги…'); await tick();
+  const segs = [];
+  const arcs = [];
+  let nArcs = 0, nCurves = 0;
+  for (const pl of polys) {
+    if (pathLen(pl) < Math.max(6, med * 3)) continue;
+    for (const piece of classify(pl)) {
+      if (piece.t === 'arc' || piece.t === 'circle') arcs.push(piece);
+      else if (piece.t === 'line') segs.push(piece);
+      else {
         nCurves++;
-        if (simp.length === 2) ents.push({ t: 'line', l: 'IMP-CURVES', a: simp[0], b: simp[1] });
-        else ents.push({ t: 'poly', l: 'IMP-CURVES', pts: simp, closed: false });
+        ents.push({ t: 'poly', l: 'IMP-CURVES', pts: piece.pts.map(([x, y]) => P(x, y)), closed: false });
       }
     }
   }
-  return { ents, stats: { lines: nLines, walls: nWalls, curves: nCurves, threshold: thr, size: W + '×' + H } };
+  for (const piece of mergeArcs(arcs)) {
+    {
+      {
+        nArcs++;
+        const c = P(piece.c[0], piece.c[1]);
+        if (piece.t === 'circle') ents.push({ t: 'circle', l: 'IMP-CURVES', c, r: piece.r * k });
+        else {
+          const sw = piece.a1 - piece.a0, a0 = (((-piece.a1) % 360) + 360) % 360;
+          ents.push({ t: 'arc', l: 'IMP-CURVES', c, r: piece.r * k, a0, a1: a0 + sw });
+        }
+      }
+    }
+  }
+  const lines = mergeLines(segs);
+  for (const s of lines) ents.push({ t: 'line', l: 'IMP-LINES', a: P(s.a[0], s.a[1]), b: P(s.b[0], s.b[1]) });
+  return { ents, stats: { lines: lines.length, walls: nWalls, arcs: nArcs, curves: nCurves, texts: nText, threshold: thr, size: W + '×' + H } };
+}
+
+// ---------- OCR (Tesseract.js, русский + английский) ----------
+let tessWorker = null;
+async function ocrLines(canvas, opt, onStatus) {
+  onStatus?.('OCR: загружаю распознавание текста (первый раз ~15 МБ)…');
+  if (!tessWorker) {
+    const T = (await import('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.esm.min.js')).default;
+    tessWorker = await T.createWorker(['rus', 'eng'], 1, {
+      logger: (m) => { if (m.status === 'recognizing text') onStatus?.(`OCR: ${Math.round(m.progress * 100)}%`); },
+    });
+  }
+  await tessWorker.setParameters({ tessedit_pageseg_mode: '11', preserve_interword_spaces: '1' });
+  const W = canvas.width, H = canvas.height;
+  const out = [];
+  const collect = (data, map) => {
+    for (const b of data.blocks || []) for (const par of b.paragraphs) for (const ln of par.lines) {
+      const words = ln.words.filter((w) => w.confidence >= 55 && /[\p{L}\p{N}]/u.test(w.text));
+      if (!words.length) continue;
+      // строку разбиваем на группы слов без больших пробелов
+      let group = [];
+      const flush = () => {
+        if (!group.length) return;
+        const text = group.map((w) => w.text).join(' ').trim()
+          .replace(/(\d)\s*[мm]\s*[?2²'"°*]+/g, '$1 м²').replace(/\b[мm][?2'"*](?=\s|$)/g, 'м²').replace(/[|]/g, '');
+        const conf = group.reduce((s, w) => s + w.confidence, 0) / group.length;
+        const x0 = Math.min(...group.map((w) => w.bbox.x0)), x1 = Math.max(...group.map((w) => w.bbox.x1));
+        const y0 = Math.min(...group.map((w) => w.bbox.y0)), y1 = Math.max(...group.map((w) => w.bbox.y1));
+        const hh = y1 - y0;
+        group = [];
+        if (text.length === 1 && conf < 85) return;
+        if (hh < 5 || hh > Math.min(W, H) * 0.08) return;
+        const base = ln.baseline && ln.baseline.y0 > y0 ? Math.min(y1, ln.baseline.y0 + ((ln.baseline.y1 - ln.baseline.y0) * (x0 - ln.baseline.x0)) / Math.max(1, ln.baseline.x1 - ln.baseline.x0)) : y1 - hh * 0.2;
+        const cap = Math.max(3, (base - y0) * 0.95);
+        out.push(map({ text, conf, x0, y0, x1, y1, base, cap }));
+      };
+      for (const w of words) {
+        const prev = group.at(-1);
+        if (prev && w.bbox.x0 - prev.bbox.x1 > (prev.bbox.y1 - prev.bbox.y0) * 1.6) flush();
+        group.push(w);
+      }
+      flush();
+    }
+  };
+  onStatus?.('OCR: горизонтальные надписи…');
+  const r1 = await tessWorker.recognize(canvas, {}, { blocks: true });
+  collect(r1.data, (t) => ({ text: t.text, conf: t.conf, box: [t.x0, t.y0, t.x1, t.y1], p: [t.x0, t.base], h: t.cap, rot: 0 }));
+  if (opt.ocrVertical) {
+    onStatus?.('OCR: вертикальные надписи…');
+    const R = document.createElement('canvas');
+    R.width = H; R.height = W;
+    const c = R.getContext('2d');
+    c.translate(H, 0); c.rotate(Math.PI / 2); c.drawImage(canvas, 0, 0);
+    const r2 = await tessWorker.recognize(R, {}, { blocks: true });
+    const before = out.length;
+    // в повёрнутом x' = H - y, y' = x  →  исходные x = y', y = H - x'
+    collect(r2.data, (t) => ({ text: t.text, conf: t.conf, box: [t.y0, H - t.x1, t.y1, H - t.x0], p: [t.base, H - t.x0], h: t.cap, rot: 90, vert: true }));
+    // убираем вертикальные «распознавания», пересекающиеся с горизонтальными
+    const hor = out.slice(0, before);
+    for (let i = out.length - 1; i >= before; i--) {
+      const v = out[i];
+      if (v.conf < 70 || hor.some((h) => !(h.box[2] < v.box[0] || h.box[0] > v.box[2] || h.box[3] < v.box[1] || h.box[1] > v.box[3]))) out.splice(i, 1);
+    }
+  }
+  return out;
+}
+
+// Стирает связные компоненты, целиком лежащие внутри прямоугольника (буквы), не трогая линии, проходящие насквозь
+function eraseInside(b, W, H, x0, y0, x1, y1) {
+  x0 = Math.max(0, x0 | 0); y0 = Math.max(0, y0 | 0); x1 = Math.min(W - 1, x1 | 0); y1 = Math.min(H - 1, y1 | 0);
+  const seen = new Set();
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i = y * W + x;
+    if (!b[i] || seen.has(i)) continue;
+    const comp = [i]; seen.add(i);
+    let inside = true;
+    for (let q = 0; q < comp.length; q++) {
+      const j = comp[q], cx = j % W, cy = (j / W) | 0;
+      if (cx <= x0 || cx >= x1 || cy <= y0 || cy >= y1) inside = false;
+      if (comp.length > 40000) { inside = false; break; }
+      for (const o of [-1, 1, -W, W, -W - 1, -W + 1, W - 1, W + 1]) {
+        const n = j + o;
+        if (n >= 0 && n < W * H && b[n] && !seen.has(n)) { seen.add(n); comp.push(n); }
+      }
+    }
+    if (inside) for (const j of comp) b[j] = 0;
+  }
+}
+
+// ---------- Геометрия кривых ----------
+const pathLen = (pl) => pl.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pl[i - 1][0], p[1] - pl[i - 1][1]) : 0), 0);
+
+function joinPolylines(polys, gap) {
+  const dirAt = (pl, end) => {
+    const n = Math.min(6, pl.length - 1);
+    const [a, b] = end ? [pl[pl.length - 1 - n], pl[pl.length - 1]] : [pl[n], pl[0]];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; // направление «наружу» из конца
+  };
+  let merged = true;
+  const alive = polys.map((p) => p.slice());
+  const cell = gap * 2;
+  while (merged) {
+    merged = false;
+    const grid = new Map();
+    alive.forEach((pl, idx) => {
+      if (!pl) return;
+      for (const end of [0, 1]) {
+        const p = end ? pl[pl.length - 1] : pl[0];
+        const key = Math.floor(p[0] / cell) + ',' + Math.floor(p[1] / cell);
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push([idx, end]);
+      }
+    });
+    for (let i = 0; i < alive.length; i++) {
+      const A = alive[i];
+      if (!A) continue;
+      for (const endA of [1, 0]) {
+        const pa = endA ? A[A.length - 1] : A[0];
+        const da = dirAt(A, endA);
+        const gx = Math.floor(pa[0] / cell), gy = Math.floor(pa[1] / cell);
+        let best = null;
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const [j, endB] of grid.get(gx + dx + ',' + (gy + dy)) || []) {
+          if (j === i || !alive[j]) continue;
+          const B = alive[j];
+          const pb = endB ? B[B.length - 1] : B[0];
+          const d = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
+          if (d > gap) continue;
+          const db = dirAt(B, endB);
+          const dot = -(da[0] * db[0] + da[1] * db[1]); // концы должны смотреть друг на друга
+          if (dot < Math.cos((35 * Math.PI) / 180)) continue;
+          if (d > 1.5) { const cx = (pb[0] - pa[0]) / d, cy = (pb[1] - pa[1]) / d; if (da[0] * cx + da[1] * cy < 0.5) continue; }
+          if (!best || d < best.d) best = { j, endB, d };
+        }
+        if (!best) continue;
+        let B = alive[best.j];
+        if (endA === 1) { if (best.endB === 1) B = B.slice().reverse(); alive[i] = A.concat(B); }
+        else { if (best.endB === 0) B = B.slice().reverse(); alive[i] = B.concat(A); }
+        alive[best.j] = null;
+        merged = true;
+        break;
+      }
+    }
+  }
+  return alive.filter(Boolean);
+}
+
+function fitCircle(pts) {
+  let sx = 0, sy = 0;
+  for (const [x, y] of pts) { sx += x; sy += y; }
+  const mx = sx / pts.length, my = sy / pts.length;
+  let suu = 0, svv = 0, suv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
+  for (const [x, y] of pts) {
+    const u = x - mx, v = y - my;
+    suu += u * u; svv += v * v; suv += u * v;
+    suuu += u * u * u; svvv += v * v * v; suvv += u * v * v; svuu += v * u * u;
+  }
+  const det = suu * svv - suv * suv;
+  if (Math.abs(det) < 1e-9) return null;
+  const b1 = 0.5 * (suuu + suvv), b2 = 0.5 * (svvv + svuu);
+  const uc = (b1 * svv - b2 * suv) / det, vc = (suu * b2 - suv * b1) / det;
+  const cx = uc + mx, cy = vc + my;
+  const r = Math.sqrt(uc * uc + vc * vc + (suu + svv) / pts.length);
+  let e = 0;
+  for (const [x, y] of pts) e += (Math.hypot(x - cx, y - cy) - r) ** 2;
+  return { c: [cx, cy], r, rms: Math.sqrt(e / pts.length) };
+}
+
+// Делит полилинию в «углах» и определяет каждый кусок: отрезок, дуга, окружность или сплайн
+function classify(pl) {
+  const res = [];
+  const closed = pl.length > 8 && Math.hypot(pl[0][0] - pl.at(-1)[0], pl[0][1] - pl.at(-1)[1]) < 3;
+  if (!closed && dpIdx(pl, 1.5).length === 2) return [lineOf(pl[0], pl.at(-1))];
+  const whole = tryArc(pl, closed);
+  if (whole) return [whole];
+  const idx = dpIdx(pl, 1.2);
+  // точки излома: угол поворота между соседними сегментами DP > 30°
+  const cuts = [idx[0]];
+  for (let q = 1; q < idx.length - 1; q++) {
+    const a = pl[idx[q - 1]], b = pl[idx[q]], c = pl[idx[q + 1]];
+    const a1 = Math.atan2(b[1] - a[1], b[0] - a[0]), a2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+    let d = Math.abs(a2 - a1); if (d > Math.PI) d = 2 * Math.PI - d;
+    const l1 = Math.hypot(b[0] - a[0], b[1] - a[1]), l2 = Math.hypot(c[0] - b[0], c[1] - b[1]);
+    if (d > (30 * Math.PI) / 180 || (Math.max(l1, l2) > 25 && d > (12 * Math.PI) / 180 && Math.min(l1, l2) > 25)) cuts.push(idx[q]);
+  }
+  cuts.push(idx.at(-1));
+  for (let q = 0; q < cuts.length - 1; q++) {
+    const part = pl.slice(cuts[q], cuts[q + 1] + 1);
+    if (part.length < 2) continue;
+    const pIdx = dpIdx(part, 1.0);
+    if (pIdx.length === 2) { res.push(lineOf(part[0], part.at(-1))); continue; }
+    const arc = tryArc(part, false);
+    if (arc) { res.push(arc); continue; }
+    // ломаная: прямые звенья как отрезки
+    const simp = pIdx.map((i) => part[i]);
+    if (simp.length <= 4) for (let s = 0; s < simp.length - 1; s++) res.push(lineOf(simp[s], simp[s + 1]));
+    else res.push({ t: 'poly', pts: simp });
+  }
+  return res;
+}
+
+function tryArc(pts, closed) {
+  if (pts.length < 8) return null;
+  const f = fitCircle(pts);
+  if (!f || f.r < 4 || f.r > 4000) return null;
+  if (f.rms > Math.max(0.7, f.r * 0.015)) return null;
+  // угол дуги
+  let prev = Math.atan2(pts[0][1] - f.c[1], pts[0][0] - f.c[0]);
+  const start = prev;
+  let sweep = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = Math.atan2(pts[i][1] - f.c[1], pts[i][0] - f.c[0]);
+    let d = a - prev; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
+    sweep += d; prev = a;
+  }
+  const deg = (Math.abs(sweep) * 180) / Math.PI;
+  if (closed || deg > 340) return deg > 300 ? { t: 'circle', c: f.c, r: f.r, pts } : null;
+  if (deg < 20) return null;
+  // дуга должна заметно отходить от хорды, иначе это прямая
+  if (f.r * (1 - Math.cos(Math.abs(sweep) / 2)) < 2.5) return null;
+  // углы в пиксельной системе (y вниз), по возрастанию
+  let a0 = (start * 180) / Math.PI, a1 = a0 + (sweep * 180) / Math.PI;
+  if (a1 < a0) [a0, a1] = [a1, a0];
+  const norm = (a) => ((a % 360) + 360) % 360;
+  return { t: 'arc', c: f.c, r: f.r, a0: norm(a0), a1: norm(a0) + (a1 - a0), pts };
+}
+
+// Склеивает куски одной дуги/окружности (общий центр и радиус), разорванные бледными участками
+function mergeArcs(list) {
+  const out = [];
+  const used = new Uint8Array(list.length);
+  const order = list.map((q, i) => i).sort((i, j) => list[j].pts.length - list[i].pts.length);
+  for (const i of order) {
+    if (used[i]) continue;
+    used[i] = 1;
+    let ref = list[i];
+    let pts = ref.pts.slice();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const j of order) {
+        if (used[j]) continue;
+        const b = list[j];
+        // куски рядом друг с другом?
+        const near = b.pts.some(([x, y], q) => q % 4 === 0 && Math.hypot(x - ref.c[0], y - ref.c[1]) < ref.r * 1.6 + 4);
+        if (!near) continue;
+        const f2 = fitCircle(pts.concat(b.pts));
+        if (!f2 || f2.rms > Math.max(1.2, f2.r * 0.025) || Math.abs(f2.r - ref.r) > ref.r * 0.2 + 2) continue;
+        used[j] = 1; pts = pts.concat(b.pts); grew = true;
+        const f = fitCircle(pts);
+        if (f) ref = { ...ref, c: f.c, r: f.r };
+      }
+    }
+    if (pts.length === ref.pts.length) { out.push(ref); continue; }
+    // покрытие окружности по углам всех точек; самый большой пробел — «вне дуги»
+    const ang = pts.map(([x, y]) => ((Math.atan2(y - ref.c[1], x - ref.c[0]) * 180) / Math.PI + 360) % 360).sort((p, q) => p - q);
+    let big = 0, at = 0;
+    for (let k = 0; k < ang.length; k++) {
+      const gp = (k === ang.length - 1 ? ang[0] + 360 : ang[k + 1]) - ang[k];
+      if (gp > big) { big = gp; at = k; }
+    }
+    if (big < 80) { out.push({ t: "circle", c: ref.c, r: ref.r }); continue; }
+    const a0 = ang[(at + 1) % ang.length], sweep = 360 - big;
+    out.push({ t: 'arc', c: ref.c, r: ref.r, a0, a1: a0 + sweep });
+  }
+  return out;
+}
+
+function lineOf(a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const ang = Math.abs((Math.atan2(dy, dx) * 180) / Math.PI) % 180;
+  const A = a.slice(), B = b.slice();
+  if (ang < 2.5 || ang > 177.5) { const y = (A[1] + B[1]) / 2; A[1] = B[1] = y; }
+  else if (Math.abs(ang - 90) < 2.5) { const x = (A[0] + B[0]) / 2; A[0] = B[0] = x; }
+  return { t: 'line', a: A, b: B };
+}
+
+// Объединяет соосные отрезки, касающиеся друг друга
+function mergeLines(segs) {
+  const out = [];
+  const groups = { h: new Map(), v: new Map() };
+  for (const s of segs) {
+    if (s.a[1] === s.b[1]) { const k = Math.round(s.a[1]); (groups.h.get(k) || groups.h.set(k, []).get(k)).push([Math.min(s.a[0], s.b[0]), Math.max(s.a[0], s.b[0]), s.a[1]]); }
+    else if (s.a[0] === s.b[0]) { const k = Math.round(s.a[0]); (groups.v.get(k) || groups.v.set(k, []).get(k)).push([Math.min(s.a[1], s.b[1]), Math.max(s.a[1], s.b[1]), s.a[0]]); }
+    else out.push(s);
+  }
+  for (const [dir, map] of Object.entries(groups)) {
+    const keys = [...map.keys()].sort((a, b) => a - b);
+    // соседние координаты (±1 px) сливаем
+    const used = new Set();
+    for (const k of keys) {
+      if (used.has(k)) continue;
+      const list = [...(map.get(k) || []), ...(used.has(k + 1) ? [] : map.get(k + 1) || [])];
+      used.add(k); used.add(k + 1);
+      list.sort((p, q) => p[0] - q[0]);
+      const c = list.reduce((s, p) => s + p[2], 0) / list.length;
+      let cur = null;
+      for (const [a, b] of list) {
+        if (cur && a <= cur[1] + 2.5) cur[1] = Math.max(cur[1], b);
+        else { if (cur) out.push(mk(dir, cur, c)); cur = [a, b]; }
+      }
+      if (cur) out.push(mk(dir, cur, c));
+    }
+  }
+  return out.filter((s) => Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) >= 3);
+  function mk(dir, [a, b], c) { return dir === 'h' ? { a: [a, c], b: [b, c] } : { a: [c, a], b: [c, b] }; }
+}
+
+function dpIdx(pts, eps) {
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const st = [[0, pts.length - 1]];
+  while (st.length) {
+    const [a, z] = st.pop();
+    const [ax, ay] = pts[a], [zx, zy] = pts[z];
+    const L = Math.hypot(zx - ax, zy - ay) || 1;
+    let md = 0, mi = -1;
+    for (let i = a + 1; i < z; i++) {
+      const d = Math.abs((zy - ay) * pts[i][0] - (zx - ax) * pts[i][1] + zx * ay - zy * ax) / L;
+      if (d > md) { md = d; mi = i; }
+    }
+    if (md > eps) { keep[mi] = 1; st.push([a, mi], [mi, z]); }
+  }
+  const r = [];
+  keep.forEach((v, i) => v && r.push(i));
+  return r;
 }
 
 function wallRect(ents, [x0, y1], [x1, y0]) {
@@ -309,7 +660,7 @@ function dilate(b, W, H) {
 }
 
 // Утончение Чжана — Суэня
-async function thin(b, W, H, onStatus) {
+async function thinZS(b, W, H, onStatus) {
   let changed = true, it = 0;
   const del = [];
   while (changed && it < 40) {

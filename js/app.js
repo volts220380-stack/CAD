@@ -10,6 +10,7 @@ const store = {
 };
 
 const viewer = new Viewer($('#cv'));
+window.cadViewer = viewer; // для отладки из консоли
 let plan = null;
 let drawing = null;
 let importMode = false;
@@ -387,10 +388,11 @@ $('#imp-go').onclick = async () => {
     }
     if (!info) {
       const r = await traceRaster(pre.canvas, pre.mmPerPx, N, {
-        threshold: +$('#imp-thr').value, curves: $('#imp-curves').checked, invert: $('#imp-invert').checked, minLenMm: 0,
+        threshold: +$('#imp-thr').value, invert: $('#imp-invert').checked, ocr: $('#imp-ocr').checked, ocrVertical: $('#imp-ocr-v').checked,
       }, (t) => impStatus(t));
       ents = r.ents;
-      info = `линий ${r.stats.lines}, стен ${r.stats.walls}, кривых ${r.stats.curves} (растр ${r.stats.size}, порог ${r.stats.threshold})`;
+      const st = r.stats;
+      info = `текстов ${st.texts}, отрезков ${st.lines}, стен ${st.walls}, дуг и окружностей ${st.arcs}, сплайнов ${st.curves} (растр ${st.size}, порог ${st.threshold})`;
     }
     showImported(ents, title, underlay);
     const sec = ((performance.now() - t0) / 1000).toFixed(1);
