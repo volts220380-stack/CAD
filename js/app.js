@@ -2,7 +2,9 @@ import { ROOM_TYPES, LAYERS, buildDrawing, generatePlan, normalizePlan } from '.
 import { Viewer } from './render.js';
 import { toDXF, toSCR, download } from './export.js';
 import { openSource, rasterize, pdfVectors, traceRaster, entsBBox, scaleEnts } from './importer.js';
-import { warpPerspective, buildScheme, BLOCKS } from './scheme.js';
+import { warpPerspective, buildScheme, BLOCKS, DEVICE_TYPES } from './scheme.js';
+import { detectWalls, findSymbols } from './scheme-cv.js';
+import { ocrLines } from './importer.js';
 
 const $ = (s) => document.querySelector(s);
 const store = {
@@ -297,8 +299,9 @@ const impStatus = (t, cls = '') => { const el = $('#imp-status'); el.className =
 const impMode = () => document.querySelector('input[name=imp-mode]:checked').value;
 function syncImportUi() {
   const m = impMode();
-  $('#imp-trace-opts').hidden = m !== 'trace';
   $('#imp-hint').hidden = m !== 'ai' && m !== 'scheme';
+  $('#imp-sym-box').hidden = m !== 'cvscheme';
+  $('#imp-trace-opts').hidden = m !== 'trace' && m !== 'cvscheme';
   $('#imp-dpi-l').hidden = src?.kind === 'pdf' || m === 'ai' || m === 'scheme' || !!src?.rect;
   document.querySelector('input[value=vector]').disabled = src && src.kind !== 'pdf';
 }
@@ -343,6 +346,7 @@ async function showPreview() {
   const r = await rasterize(src, pageNo, src.kind === 'pdf' ? 150 : +$('#imp-dpi').value || 150, 3000);
   src.preview = { ...r, pageNo };
   src.rect = null;
+  samples = []; renderSamples();
   $('#imp-persp-reset').hidden = true; $('#imp-persp-info').textContent = '';
   const k = r.mmPerPx * (+$('#imp-scale').value || 100);
   viewer.showUnderlay = true; $('#imp-under').checked = true;
@@ -384,6 +388,7 @@ $('#imp-persp').onclick = () => {
     setTimeout(() => {
       const c = warpPerspective(src.preview.canvas, px, outW, outH);
       src.rect = { canvas: c, mmPerPx: realW / outW };
+      samples = []; renderSamples();
       const k = src.rect.mmPerPx;
       showImported([], src.name, { img: c, x0: 0, y0: 0, x1: c.width * k, y1: c.height * k, k });
       $('#imp-persp-reset').hidden = false;
@@ -394,6 +399,67 @@ $('#imp-persp').onclick = () => {
   };
 };
 $('#imp-persp-reset').onclick = () => showPreview();
+
+// ---------- Оборудование по образцу ----------
+let samples = [];
+// Значки и надписи ищем на исходной картинке (они рисуются без перспективы), а точки переносим на план
+const symBase = () => (src.rect ? { canvas: src.rect.canvas, mmPerPx: src.rect.mmPerPx, real: true } : { canvas: src.preview.canvas, mmPerPx: src.preview.mmPerPx * (+$('#imp-scale').value || 100), real: false });
+const toPlan = (x, y) => (src.rect ? src.rect.canvas.toDst(x, y) : [x, y]);
+const planScale = (x, y, dx, dy) => { const a = toPlan(x, y), b = toPlan(x + dx, y + dy); return Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.hypot(dx, dy); };
+const hitsOnPlan = (sm) => sm.hits.map((h) => { const [x, y] = toPlan(h.x, h.y); return { x, y, r: h.r * Math.max(planScale(h.x, h.y, h.r, 0), planScale(h.x, h.y, 0, h.r)) }; });
+function sampleMarkers() {
+  const u = drawing.underlay;
+  if (!u) return [];
+  const H = u.img.height;
+  return samples.flatMap((sm) => hitsOnPlan(sm).map((h) => ({ t: 'insert', l: 'E-FIRE', name: DEVICE_TYPES[sm.type] || 'EQUIP', p: [h.x * u.k, (H - h.y) * u.k], s: Math.max(0.5, (h.r * u.k) / 220), rot: 0 })));
+}
+function renderSamples() {
+  const box = $('#imp-sym-list');
+  $('#imp-sym-add').disabled = !src?.preview;
+  if (!samples.length) { box.textContent = 'Выберите тип и обведите один значок на картинке: щёлкните два противоположных угла. Найдутся все такие же.'; }
+  else {
+    box.innerHTML = '';
+    samples.forEach((sm, i) => {
+      const row = document.createElement('div'); row.className = 'row';
+      row.innerHTML = `<span>${esc($('#imp-sym-type').querySelector(`option[value=${sm.type}]`).textContent)}: <b>${sm.hits.length}</b></span>`;
+      const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕';
+      del.onclick = () => { samples.splice(i, 1); renderSamples(); };
+      row.appendChild(del); box.appendChild(row);
+    });
+  }
+  if (importMode && drawing && !drawing.final) { drawing.ents = sampleMarkers(); viewer.draw(); }
+}
+async function runSample(sm) {
+  sm.hits = await findSymbols(src.preview.canvas, sm.tpl, { threshold: +$('#imp-sym-thr').value / 100 }, (t) => impStatus(t));
+}
+$('#imp-sym-thr').oninput = (e) => { $('#imp-sym-thr-v').textContent = (e.target.value / 100).toFixed(2); };
+$('#imp-sym-thr').onchange = async () => { for (const sm of samples) await runSample(sm); renderSamples(); impStatus('Поиск обновлён.', 'ok'); };
+$('#imp-sym-add').onclick = () => {
+  if (!src?.preview) return;
+  if (drawing.final) { showImported(sampleMarkers(), src.name, drawing.underlay); drawing.final = false; }
+  const pts = [];
+  cv.classList.add('pick');
+  impStatus('Щёлкните левый верхний и правый нижний угол вокруг одного значка (Esc — отмена).');
+  cmdCur('_SELECTSIMILAR  Первый угол:');
+  viewer.pick = async (w) => {
+    pts.push(w);
+    if (pts.length < 2) { cmdCur('_SELECTSIMILAR  Второй угол:'); return; }
+    viewer.pick = null; cv.classList.remove('pick'); cmdCur('');
+    const u = drawing.underlay, H = u.img.height;
+    let [a, b] = pts.map(([x, y]) => [x / u.k, H - y / u.k]);
+    if (src.rect) { // рамка на плане → рамка на исходнике
+      const cs = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].map(([x, y]) => src.rect.canvas.toSrc(x, y));
+      a = [Math.min(...cs.map((q) => q[0])), Math.min(...cs.map((q) => q[1]))]; b = [Math.max(...cs.map((q) => q[0])), Math.max(...cs.map((q) => q[1]))];
+    }
+    const tpl = { x: Math.round(Math.min(a[0], b[0])), y: Math.round(Math.min(a[1], b[1])), w: Math.round(Math.abs(a[0] - b[0])), h: Math.round(Math.abs(a[1] - b[1])) };
+    if (tpl.w < 4 || tpl.h < 4) { impStatus('Слишком маленькая рамка, обведите значок целиком.', 'err'); return; }
+    const sm = { type: $('#imp-sym-type').value, tpl, hits: [] };
+    await runSample(sm);
+    samples.push(sm);
+    renderSamples();
+    impStatus(`Найдено: ${sm.hits.length}. Если что-то пропущено, уменьшите «Точность»; если лишнее, увеличьте.`, 'ok');
+  };
+};
 
 function showImported(ents, title, underlay) {
   importMode = true;
@@ -435,6 +501,40 @@ $('#imp-go').onclick = async () => {
       return;
     }
     let ents, underlay = null, info;
+    if (mode === 'cvscheme') {
+      const b = symBase();
+      const C = b.canvas, kk = b.mmPerPx;
+      let texts = [], exclude = [];
+      for (const sm of samples) for (const h of hitsOnPlan(sm)) exclude.push([h.x - h.r * 1.25, h.y - h.r * 1.25, h.x + h.r * 1.25, h.y + h.r * 1.25]);
+      if ($('#imp-ocr').checked) {
+        const lines = await ocrLines(src.preview.canvas, { ocrVertical: $('#imp-ocr-v').checked, whiteText: true, cyrillic: true, dict: true }, (t) => impStatus(t));
+        const symSrc = samples.flatMap((sm) => sm.hits);
+        const W0 = src.rect ? src.rect.canvas.width : C.width, H0 = src.rect ? src.rect.canvas.height : C.height;
+        for (const ln of lines) {
+          const [cx0, cy0] = [(ln.box[0] + ln.box[2]) / 2, (ln.box[1] + ln.box[3]) / 2];
+          if (symSrc.some((h) => Math.hypot(h.x - cx0, h.y - cy0) < h.r * 1.2)) continue; // надпись внутри значка
+          const [px0, py0] = toPlan(ln.p[0], ln.p[1]);
+          if (px0 < 0 || py0 < 0 || px0 > W0 || py0 > H0) continue; // вне здания (кнопки, заголовок)
+          const cs = [[ln.box[0], ln.box[1]], [ln.box[2], ln.box[1]], [ln.box[2], ln.box[3]], [ln.box[0], ln.box[3]]].map(([x, y]) => toPlan(x, y));
+          const hh = ln.h * planScale(ln.p[0], ln.p[1], 0, -ln.h);
+          texts.push({ s: ln.text, x: px0, y: py0, h: hh, rot: ln.rot });
+          exclude.push([Math.min(...cs.map((q) => q[0])) - 3, Math.min(...cs.map((q) => q[1])) - 3, Math.max(...cs.map((q) => q[0])) + 3, Math.max(...cs.map((q) => q[1])) + 3]);
+        }
+      }
+      impStatus('Ищу стены…');
+      const wr = await detectWalls(C, { mmPerPx: b.real ? kk : 0, frame: b.real, exclude }, (t) => impStatus(t));
+      const devices = samples.flatMap((sm) => hitsOnPlan(sm).map((h) => ({ type: sm.type, x: h.x, y: h.y })));
+      const built = buildScheme({ walls: wr.walls, doors: wr.doors, windows: [], stairs: [], rooms: [], texts, devices }, C.width, C.height, kk);
+      ents = built.ents;
+      underlay = { img: C, x0: 0, y0: 0, x1: C.width * kk, y1: C.height * kk, k: kk };
+      const cnt = Object.entries(built.counts).map(([n, c]) => `${BLOCKS[n].desc.toLowerCase()}: ${c}`).join(', ');
+      info = `стен ${wr.walls.length}, проёмов ${wr.doors.length}, надписей ${texts.length}` + (cnt ? `; ${cnt}` : '');
+      showImported(ents, title, underlay);
+      drawing.final = true;
+      impStatus(`Готово за ${((performance.now() - t0) / 1000).toFixed(1)} с: ${info}. Сверьте с подложкой и скачайте DXF.`, 'ok');
+      cmdLog(`Команда: _IMPORT  ${src.name} → ${ents.length} объектов`);
+      return;
+    }
     if (mode === 'scheme') {
       if (!keyInput.value.trim()) {
         document.querySelector('.tab[data-tab=ai]').click(); $('#key-box').open = true; keyInput.focus();

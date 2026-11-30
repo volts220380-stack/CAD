@@ -92,6 +92,11 @@ export function warpPerspective(srcCanvas, quad, outW, outH) {
     od.data[o + 3] = 255;
   }
   octx.putImageData(od, 0, 0);
+  // прямое и обратное преобразование точек: исходник ↔ выпрямленный план
+  const Hf = homography([[0, 0], [outW, 0], [outW, outH], [0, outH]], ord);
+  const ap = (M, x, y) => { const w = M[6] * x + M[7] * y + 1; return [(M[0] * x + M[1] * y + M[2]) / w, (M[3] * x + M[4] * y + M[5]) / w]; };
+  out.toDst = (x, y) => ap(Hf, x, y);
+  out.toSrc = (x, y) => ap(H, x, y);
   return out;
 }
 
@@ -239,6 +244,9 @@ export function buildScheme(res, imgW, imgH, mmPerPx) {
     const lines = String(r.name).split(/\n/);
     lines.forEach((s, i) => ents.push({ t: 'text', l: 'A-AREA-IDEN', p: P(r.x, r.y + (i - (lines.length - 1) / 2) * 260 / k), h: 220, s, bg: true }));
   }
+
+  // 6б. распознанные надписи (OCR) — с их реальной высотой и положением
+  for (const t of res.texts || []) ents.push({ t: 'text', l: 'A-AREA-IDEN', p: P(t.x, t.y), h: Math.max(80, t.h * k), s: t.s, rot: t.rot || 0, al: 'bl' });
 
   // 7. оборудование — вставки блоков
   const counts = {};

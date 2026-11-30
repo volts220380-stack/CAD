@@ -87,7 +87,8 @@
       <div class="lbl">Способ</div>
       <label class="radio"><input type="radio" name="imp-mode" value="vector"> <span><b>Векторы PDF</b>: точные линии и тексты из PDF, выгруженного из CAD</span></label>
       <label class="radio"><input type="radio" name="imp-mode" value="trace" checked> <span><b>Трассировка</b>: линии, стены, дуги и надписи из картинки или скана</span></label>
-      <label class="radio"><input type="radio" name="imp-mode" value="scheme"> <span><b>3D-вид / схема (ИИ)</b>: рендеры, изометрия, скриншоты SCADA: стены, двери, окна, лестницы, подписи и оборудование (извещатели, ИПР) блоками</span></label>
+      <label class="radio"><input type="radio" name="imp-mode" value="cvscheme"> <span><b>3D-вид / схема (бесплатно)</b>: рендеры, изометрия, SCADA. Стены, надписи и оборудование по образцу, всё в браузере без ключей</span></label>
+      <label class="radio"><input type="radio" name="imp-mode" value="scheme"> <span><b>3D-вид / схема (ИИ, нужен ключ)</b>: рендеры, изометрия, скриншоты SCADA: стены, двери, окна, лестницы, подписи и оборудование (извещатели, ИПР) блоками</span></label>
       <label class="radio"><input type="radio" name="imp-mode" value="ai"> <span><b>Распознать планировку (ИИ)</b>: Claude соберёт редактируемый план с дверями, окнами, мебелью и размерами</span></label>
       <div class="grid2">
         <label>Масштаб 1:<input type="number" id="imp-scale" min="1" value="100"></label>
@@ -105,6 +106,25 @@
         <button id="imp-persp-reset" class="ghost" hidden>сбросить</button>
       </div>
       <div id="imp-persp-info" class="hint"></div>
+      <div id="imp-sym-box" class="opts" hidden>
+        <div class="lbl">Оборудование по образцу</div>
+        <div class="row">
+          <select id="imp-sym-type">
+            <option value="smoke_detector">Извещатель дымовой</option>
+            <option value="heat_detector">Извещатель тепловой</option>
+            <option value="flame_detector">Извещатель пламени</option>
+            <option value="manual_call_point">Извещатель ручной (ИПР)</option>
+            <option value="siren">Оповещатель</option>
+            <option value="panel">Прибор ППК</option>
+            <option value="exit_sign">Табло «Выход»</option>
+            <option value="camera">Видеокамера</option>
+            <option value="other">Прочее</option>
+          </select>
+          <button id="imp-sym-add" disabled>+ Обвести образец</button>
+        </div>
+        <label class="inl">Точность <input type="range" id="imp-sym-thr" min="50" max="95" value="65"> <span id="imp-sym-thr-v">0.65</span></label>
+        <div id="imp-sym-list" class="hint">Выберите тип и обведите один значок на картинке: щёлкните два противоположных угла. Найдутся все такие же.</div>
+      </div>
       <button id="imp-go" class="primary wide" disabled>Преобразовать в чертёж</button>
       <div class="row">
         <button id="imp-cal" disabled title="Укажите две точки на чертеже и введите реальное расстояние">📏 Калибровка по 2 точкам</button>
@@ -152,7 +172,7 @@
   <ol>
     <li><b>DXF.</b> Скачайте файл и откройте его в AutoCAD: <i>Файл → Открыть</i>, тип файла «DXF». Слои (стены, двери, окна, мебель, размеры, оси) уже настроены. Затем <i>Сохранить как → DWG</i>.</li>
     <li><b>Скрипт .scr.</b> В пустом чертеже наберите команду <code>СЦЕНАРИЙ</code> (<code>SCRIPT</code>) и выберите файл. AutoCAD сам начертит план командами ЛИНИЯ, ПЛИНИЯ, ДУГА, РЗМЛИНЕЙНЫЙ, как на видео.</li>
-    <li><b>PDF и фото → чертёж.</b> На вкладке «PDF / фото» загрузите PDF, JPG или PNG. PDF из CAD переносится векторами точно; сканы и фото трассируются в линии, стены, дуги и надписи; Claude может распознать планировку и собрать редактируемый план. Проверьте масштаб калибровкой по известному размеру, скачайте DXF и в AutoCAD сохраните как DWG.</li>
+    <li><b>PDF и фото → чертёж.</b> На вкладке «PDF / фото» загрузите PDF, JPG или PNG. PDF из CAD переносится векторами точно; сканы и фото трассируются в линии, стены, дуги и надписи; для 3D-рендеров и SCADA выпрямите перспективу по 4 углам, обведите по одному образцу каждого значка и выберите «3D-вид / схема (бесплатно)»; Claude может распознать планировку и собрать редактируемый план. Проверьте масштаб калибровкой по известному размеру, скачайте DXF и в AutoCAD сохраните как DWG.</li>
     <li><b>Печать.</b> Режим «Лист» показывает чертёж в чёрно-белом виде с рамкой и штампом, а кнопка «Печать» выводит его на принтер или в PDF.</li>
   </ol>
   <p>Единицы — миллиметры, масштаб размеров 1:100. Работает также в nanoCAD, BricsCAD, ZWCAD, LibreCAD.</p>

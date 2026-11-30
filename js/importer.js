@@ -255,7 +255,7 @@ export async function traceRaster(canvas, mmPerPx, drawScale, opt, onStatus) {
 
 // ---------- OCR (Tesseract.js, русский + английский) ----------
 let tessWorker = null;
-async function ocrLines(canvas, opt, onStatus) {
+export async function ocrLines(canvas, opt, onStatus) {
   onStatus?.('OCR: загружаю распознавание текста (первый раз ~15 МБ)…');
   if (!tessWorker) {
     const T = (await import('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.esm.min.js')).default;
@@ -266,9 +266,9 @@ async function ocrLines(canvas, opt, onStatus) {
   await tessWorker.setParameters({ tessedit_pageseg_mode: '11', preserve_interword_spaces: '1' });
   const W = canvas.width, H = canvas.height;
   const out = [];
-  const collect = (data, map) => {
+  const collect = (data, map, sc = 1) => {
     for (const b of data.blocks || []) for (const par of b.paragraphs) for (const ln of par.lines) {
-      const words = ln.words.filter((w) => w.confidence >= 55 && /[\p{L}\p{N}]/u.test(w.text));
+      const words = ln.words.filter((w) => w.confidence >= (w.text.length >= 3 ? 40 : 60) && /[\p{L}\p{N}]/u.test(w.text));
       if (!words.length) continue;
       // строку разбиваем на группы слов без больших пробелов
       let group = [];
@@ -282,7 +282,9 @@ async function ocrLines(canvas, opt, onStatus) {
         const hh = y1 - y0;
         group = [];
         if (text.length === 1 && conf < 85) return;
-        if (hh < 5 || hh > Math.min(W, H) * 0.08) return;
+        if (/^[a-z]{1,3}$/i.test(text) && conf < 90) return; // латинские обрывки — шум
+        if (opt.cyrillic && !/[а-яё]/i.test(text) && !/^[\d№.,:×x\-+ ]+$/i.test(text) && conf < 88) return;
+        if (hh / sc < 5 || hh / sc > Math.min(W, H) * 0.08) return;
         const base = ln.baseline && ln.baseline.y0 > y0 ? Math.min(y1, ln.baseline.y0 + ((ln.baseline.y1 - ln.baseline.y0) * (x0 - ln.baseline.x0)) / Math.max(1, ln.baseline.x1 - ln.baseline.x0)) : y1 - hh * 0.2;
         const cap = Math.max(3, (base - y0) * 0.95);
         out.push(map({ text, conf, x0, y0, x1, y1, base, cap }));
@@ -296,8 +298,37 @@ async function ocrLines(canvas, opt, onStatus) {
     }
   };
   onStatus?.('OCR: горизонтальные надписи…');
-  const r1 = await tessWorker.recognize(canvas, {}, { blocks: true });
-  collect(r1.data, (t) => ({ text: t.text, conf: t.conf, box: [t.x0, t.y0, t.x1, t.y1], p: [t.x0, t.base], h: t.cap, rot: 0 }));
+  // мелкий текст распознаётся лучше на увеличенном изображении
+  const up = Math.max(1, Math.min(2, 3200 / Math.max(W, H)));
+  let big = canvas;
+  if (up > 1.05) {
+    big = document.createElement('canvas'); big.width = Math.round(W * up); big.height = Math.round(H * up);
+    const bx = big.getContext('2d'); bx.imageSmoothingQuality = 'high'; bx.drawImage(canvas, 0, 0, big.width, big.height);
+  }
+  const r1 = await tessWorker.recognize(big, {}, { blocks: true });
+  collect(r1.data, (t) => ({ text: t.text, conf: t.conf, box: [t.x0 / up, t.y0 / up, t.x1 / up, t.y1 / up], p: [t.x0 / up, t.base / up], h: t.cap / up, rot: 0 }), up);
+  if (opt.whiteText) {
+    // второй проход: светлые подписи с тёмной обводкой (SCADA, рендеры) → чёрный текст на белом
+    onStatus?.('OCR: светлые подписи…');
+    const wc = document.createElement('canvas'); wc.width = big.width; wc.height = big.height;
+    const wx = wc.getContext('2d'); wx.drawImage(big, 0, 0);
+    const id = wx.getImageData(0, 0, wc.width, wc.height), dd = id.data;
+    for (let i = 0; i < dd.length; i += 4) { const v = dd[i] * 0.299 + dd[i + 1] * 0.587 + dd[i + 2] * 0.114 > 212 ? 0 : 255; dd[i] = dd[i + 1] = dd[i + 2] = v; }
+    wx.putImageData(id, 0, 0);
+    const first = out.length;
+    const r3 = await tessWorker.recognize(wc, {}, { blocks: true });
+    collect(r3.data, (t) => ({ text: t.text, conf: t.conf, box: [t.x0 / up, t.y0 / up, t.x1 / up, t.y1 / up], p: [t.x0 / up, t.base / up], h: t.cap / up, rot: 0 }), up);
+    // слияние: из пересекающихся оставляем более уверенную и длинную надпись
+    const score = (q) => q.conf * Math.min(1, q.text.length / 6);
+    const inter = (a, b) => !(a.box[2] < b.box[0] || a.box[0] > b.box[2] || a.box[3] < b.box[1] || a.box[1] > b.box[3]);
+    for (let i = out.length - 1; i >= first; i--) {
+      const w = out[i];
+      const j = out.slice(0, first).findIndex((q) => q && inter(q, w));
+      if (j < 0) continue;
+      if (score(w) > score(out[j])) out[j] = w;
+      out.splice(i, 1);
+    }
+  }
   if (opt.ocrVertical) {
     onStatus?.('OCR: вертикальные надписи…');
     const R = document.createElement('canvas');
@@ -315,7 +346,32 @@ async function ocrLines(canvas, opt, onStatus) {
       if (v.conf < 70 || hor.some((h) => !(h.box[2] < v.box[0] || h.box[0] > v.box[2] || h.box[3] < v.box[1] || h.box[1] > v.box[3]))) out.splice(i, 1);
     }
   }
+  if (opt.dict) for (const o of out) o.text = fixWords(o.text);
   return out;
+}
+
+// Исправление типичных ошибок OCR по словарю названий помещений
+const ROOM_WORDS = ['Туалет', 'Электрощитовая', 'Столовая', 'Серверная', 'Медпункт', 'Душевая', 'Весовая', 'Коридор', 'Кабинет', 'Лестница', 'Лестничная', 'клетка', 'Тамбур', 'Кладовая', 'Санузел', 'Холл', 'Гардероб', 'Гардеробная', 'Охраны', 'охраны', 'Пост', 'Департамент', 'Отдел', 'безопасности', 'персоналом', 'работе', 'Венткамера', 'Котельная', 'Склад', 'Архив', 'Приёмная', 'Бухгалтерия', 'Комната', 'Помещение', 'Уборочный', 'инвентарь', 'Вестибюль', 'Переговорная', 'Конференц-зал', 'Раздевалка', 'Мастерская', 'Лаборатория', 'Директор', 'Насосная', 'Электрощитовая', 'Аппаратная', 'Диспетчерская', 'Душевые', 'Мужской', 'Женский', 'Кухня', 'Гостиная', 'Спальня', 'Прихожая', 'Ванная', 'Детская', 'Гараж', 'Терраса', 'Котельная', 'Постирочная', 'Гардеробная'];
+function lev(a, b) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 2) return 9;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function fixWords(text) {
+  return text.replace(/[\p{L}-]{5,}/gu, (w) => {
+    const lw = w.toLowerCase();
+    let best = null, bd = 9;
+    for (const d of ROOM_WORDS) { const x = lev(lw, d.toLowerCase()); if (x < bd) { bd = x; best = d; } }
+    const lim = w.length >= 9 ? 2 : 1;
+    if (!best || bd === 0 || bd > lim) return w;
+    return w[0] === w[0].toUpperCase() ? best[0].toUpperCase() + best.slice(1) : best.toLowerCase();
+  }).replace(/[,:;.]+$/, '');
 }
 
 // Стирает связные компоненты, целиком лежащие внутри прямоугольника (буквы), не трогая линии, проходящие насквозь
