@@ -23,9 +23,10 @@
 <main class="layout">
   <aside class="panel">
     <div class="tabs" role="tablist">
-      <button class="tab active" data-tab="ai">✳ ИИ-архитектор</button>
+      <button class="tab active" data-tab="ai">✳ ИИ</button>
       <button class="tab" data-tab="quick">Генератор</button>
-      <button class="tab" data-tab="rooms">Помещения</button>
+      <button class="tab" data-tab="import">PDF / фото</button>
+      <button class="tab" data-tab="rooms">Комнаты</button>
     </div>
 
     <section class="tabpane active" id="tab-ai">
@@ -72,6 +73,40 @@
       <button id="q-go" class="primary wide">Сгенерировать</button>
     </section>
 
+    <section class="tabpane" id="tab-import">
+      <label class="drop" id="imp-drop">
+        <input type="file" id="imp-file" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/*">
+        <b>Выберите или перетащите файл</b>
+        <span>PDF, JPG, PNG, WebP: чертёж, скан, фото плана</span>
+      </label>
+      <div id="imp-info" class="hint"></div>
+      <div class="row" id="imp-page-row" hidden>
+        <label class="inl">Страница <input type="number" id="imp-page" min="1" value="1"></label>
+        <span id="imp-pages" class="hint"></span>
+      </div>
+      <div class="lbl">Способ</div>
+      <label class="radio"><input type="radio" name="imp-mode" value="vector"> <span><b>Векторы PDF</b>: точные линии и тексты из PDF, выгруженного из CAD</span></label>
+      <label class="radio"><input type="radio" name="imp-mode" value="trace" checked> <span><b>Трассировка</b>: линии, стены, дуги и надписи из картинки или скана</span></label>
+      <label class="radio"><input type="radio" name="imp-mode" value="ai"> <span><b>Распознать планировку (ИИ)</b>: Claude соберёт редактируемый план с дверями, окнами, мебелью и размерами</span></label>
+      <div class="grid2">
+        <label>Масштаб 1:<input type="number" id="imp-scale" min="1" value="100"></label>
+        <label id="imp-dpi-l">Разрешение, dpi<input type="number" id="imp-dpi" min="30" max="1200" value="150"></label>
+      </div>
+      <div id="imp-trace-opts" class="opts">
+        <label class="inl">Порог <input type="range" id="imp-thr" min="0" max="250" value="0"> <span id="imp-thr-v">авто</span></label>
+        <label class="check"><input type="checkbox" id="imp-curves" checked> дуги, диагонали и надписи</label>
+        <label class="check"><input type="checkbox" id="imp-invert"> светлые линии на тёмном фоне</label>
+      </div>
+      <textarea id="imp-hint" rows="2" placeholder="Подсказка для ИИ (необязательно): «общая ширина дома 12 м»" hidden></textarea>
+      <button id="imp-go" class="primary wide" disabled>Преобразовать в чертёж</button>
+      <div class="row">
+        <button id="imp-cal" disabled title="Укажите две точки на чертеже и введите реальное расстояние">📏 Калибровка по 2 точкам</button>
+        <label class="check"><input type="checkbox" id="imp-under" checked> подложка</label>
+      </div>
+      <div id="imp-status" class="status"></div>
+      <p class="hint">Готовый чертёж скачивайте кнопкой «DXF для AutoCAD», а в AutoCAD сохраните его как <b>DWG</b> (Сохранить как → Чертёж AutoCAD .dwg).</p>
+    </section>
+
     <section class="tabpane" id="tab-rooms">
       <p class="hint">Перетаскивайте помещения мышью на чертеже (шаг 100 мм). Размеры — по осям стен, мм.</p>
       <div id="room-list"></div>
@@ -110,6 +145,7 @@
   <ol>
     <li><b>DXF.</b> Скачайте файл и откройте его в AutoCAD: <i>Файл → Открыть</i>, тип файла «DXF». Слои (стены, двери, окна, мебель, размеры, оси) уже настроены. Затем <i>Сохранить как → DWG</i>.</li>
     <li><b>Скрипт .scr.</b> В пустом чертеже наберите команду <code>СЦЕНАРИЙ</code> (<code>SCRIPT</code>) и выберите файл. AutoCAD сам начертит план командами ЛИНИЯ, ПЛИНИЯ, ДУГА, РЗМЛИНЕЙНЫЙ, как на видео.</li>
+    <li><b>PDF и фото → чертёж.</b> На вкладке «PDF / фото» загрузите PDF, JPG или PNG. PDF из CAD переносится векторами точно; сканы и фото трассируются в линии, стены, дуги и надписи; Claude может распознать планировку и собрать редактируемый план. Проверьте масштаб калибровкой по известному размеру, скачайте DXF и в AutoCAD сохраните как DWG.</li>
     <li><b>Печать.</b> Режим «Лист» показывает чертёж в чёрно-белом виде с рамкой и штампом, а кнопка «Печать» выводит его на принтер или в PDF.</li>
   </ol>
   <p>Единицы — миллиметры, масштаб размеров 1:100. Работает также в nanoCAD, BricsCAD, ZWCAD, LibreCAD.</p>

@@ -112,3 +112,18 @@ code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
   html, body { background: #fff; height: auto; }
   #print-img { display: block !important; width: 100%; height: auto; }
 }
+
+.drop { display: flex; flex-direction: column; gap: 4px; align-items: center; text-align: center; padding: 18px 10px; border: 1.5px dashed #4a5160; border-radius: 10px; cursor: pointer; background: var(--bg); }
+.drop:hover, .drop.over { border-color: var(--accent); }
+.drop input { display: none; }
+.drop span { color: var(--muted); font-size: 12px; }
+.radio { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--muted); line-height: 1.35; cursor: pointer; }
+.radio b { color: var(--text); }
+.radio input { accent-color: var(--accent); margin-top: 3px; }
+.inl { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.inl input[type=number] { width: 70px; }
+.inl input[type=range] { flex: 1; accent-color: var(--accent); }
+.opts { display: flex; flex-direction: column; gap: 6px; }
+.tab { font-size: 12px; }
+.stage.dragover::after { content: 'Отпустите файл: PDF или изображение'; position: absolute; inset: 0; display: grid; place-items: center; background: rgba(232,116,59,.18); border: 2px dashed var(--accent); font-size: 18px; pointer-events: none; }
+#cv.pick { cursor: cell; }

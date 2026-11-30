@@ -31,6 +31,12 @@ export const LAYERS = [
   { name: 'A-ANNO-DIMS', color: 1, desc: 'Размеры' },
   { name: 'A-GRID', color: 1, desc: 'Оси', ltype: 'DASHED' },
   { name: 'A-ANNO-TTLB', color: 7, desc: 'Рамка и штамп' },
+  { name: 'IMP-WALLS', color: 7, desc: 'Импорт: стены', imp: true },
+  { name: 'IMP-WALLS-FILL', color: 8, desc: 'Импорт: заливка', imp: true },
+  { name: 'IMP-LINES', color: 4, desc: 'Импорт: линии', imp: true },
+  { name: 'IMP-CURVES', color: 3, desc: 'Импорт: кривые', imp: true },
+  { name: 'IMP-FILL', color: 8, desc: 'Импорт: штриховка', imp: true },
+  { name: 'IMP-TEXT', color: 2, desc: 'Импорт: текст', imp: true },
 ];
 
 const NO_WINDOW = new Set(['hall', 'corridor', 'storage', 'boiler', 'wc', 'terrace']);

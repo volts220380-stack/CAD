@@ -1,6 +1,7 @@
 import { ROOM_TYPES, LAYERS, buildDrawing, generatePlan, normalizePlan } from './geometry.js';
 import { Viewer } from './render.js';
 import { toDXF, toSCR, download } from './export.js';
+import { openSource, rasterize, pdfVectors, traceRaster, entsBBox, scaleEnts } from './importer.js';
 
 const $ = (s) => document.querySelector(s);
 const store = {
@@ -11,6 +12,7 @@ const store = {
 const viewer = new Viewer($('#cv'));
 let plan = null;
 let drawing = null;
+let importMode = false;
 
 // ---------- Командная строка (как в AutoCAD) ----------
 const hist = $('#cmd-hist');
@@ -39,6 +41,8 @@ let animToken = 0;
 async function setPlan(p, { animate = false, fit = false } = {}) {
   plan = normalizePlan(p);
   drawing = buildDrawing(plan);
+  importMode = false;
+  $('#imp-cal').disabled = true;
   store.set('plan', plan);
   renderRoomList();
   if (!animate) {
@@ -199,7 +203,7 @@ $('#ai-go').onclick = async () => {
 };
 
 // ---------- Экспорт ----------
-const fname = () => (plan.title || 'plan').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+const fname = () => (drawing.plan.title || 'plan').replace(/[^\p{L}\p{N}_-]+/gu, '_');
 $('#btn-dxf').onclick = () => { download(fname() + '.dxf', toDXF(drawing), 'application/dxf'); cmdLog('Команда: _DXFOUT  ' + fname() + '.dxf'); };
 $('#btn-scr').onclick = () => { download(fname() + '.scr', toSCR(drawing)); cmdLog('Команда: _SCRIPT  ' + fname() + '.scr'); };
 $('#btn-png').onclick = () => viewer.exportPNG(4000).toBlob((b) => download(fname() + '.png', b));
@@ -228,7 +232,8 @@ cv.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, local(e));
   if (pointers.size === 2) { const [a, b] = [...pointers.values()]; drag = { pinch: Math.hypot(a[0] - b[0], a[1] - b[1]) }; return; }
   const s = local(e), w = viewer.toWorld(s);
-  const room = e.button === 0 && !e.shiftKey ? roomAt(w) : null;
+  if (viewer.pick) { viewer.pick(w); drag = null; return; }
+  const room = e.button === 0 && !e.shiftKey && !importMode ? roomAt(w) : null;
   if (room) {
     viewer.selected = room.id;
     drag = { room, start: w, ox: room.x, oy: room.y, moved: false };
@@ -276,12 +281,151 @@ cv.addEventListener('wheel', (e) => { e.preventDefault(); const s = local(e); vi
 cv.addEventListener('dblclick', () => viewer.fit());
 window.addEventListener('keydown', (e) => {
   if (e.target.matches('input, textarea, select')) return;
-  if (e.key === 'Delete' && viewer.selected) { plan.rooms = plan.rooms.filter((r) => r.id !== viewer.selected); viewer.selected = null; setPlan(plan); }
+  if (e.key === 'Escape' && viewer.pick) { viewer.pick = null; cv.classList.remove('pick'); $('#imp-status').textContent = 'Калибровка отменена.'; }
+  if (e.key === 'Delete' && viewer.selected && !importMode) { plan.rooms = plan.rooms.filter((r) => r.id !== viewer.selected); viewer.selected = null; setPlan(plan); }
   if (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'я') viewer.fit();
 });
 
 new ResizeObserver(() => viewer.resize()).observe(cv);
 renderLayers();
+
+// ---------- Импорт PDF / изображений ----------
+let src = null;
+const impStatus = (t, cls = '') => { const el = $('#imp-status'); el.className = 'status ' + cls; el.textContent = t; };
+const impMode = () => document.querySelector('input[name=imp-mode]:checked').value;
+function syncImportUi() {
+  const m = impMode();
+  $('#imp-trace-opts').hidden = m !== 'trace';
+  $('#imp-hint').hidden = m !== 'ai';
+  $('#imp-dpi-l').hidden = src?.kind === 'pdf' || m === 'ai';
+  document.querySelector('input[value=vector]').disabled = src && src.kind !== 'pdf';
+}
+document.querySelectorAll('input[name=imp-mode]').forEach((r) => r.onchange = syncImportUi);
+$('#imp-thr').oninput = (e) => { $('#imp-thr-v').textContent = +e.target.value ? e.target.value : 'авто'; };
+$('#imp-under').onchange = (e) => { viewer.showUnderlay = e.target.checked; viewer.draw(); };
+
+async function loadFile(file) {
+  if (!file) return;
+  document.querySelector('.tab[data-tab=import]').click();
+  impStatus('Открываю ' + file.name + '…');
+  try {
+    src = await openSource(file);
+    $('#imp-info').textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} МБ` + (src.kind === 'image' ? ` · ${src.bitmap.width}×${src.bitmap.height} px` : '');
+    $('#imp-page-row').hidden = src.kind !== 'pdf';
+    $('#imp-page').max = src.pages; $('#imp-page').value = 1;
+    $('#imp-pages').textContent = src.kind === 'pdf' ? `из ${src.pages}` : '';
+    document.querySelector(`input[value=${src.kind === 'pdf' ? 'vector' : 'trace'}]`).checked = true;
+    syncImportUi();
+    $('#imp-go').disabled = false;
+    impStatus('Файл загружен. Выберите способ и нажмите «Преобразовать».', 'ok');
+  } catch (err) {
+    console.error(err);
+    src = null; $('#imp-go').disabled = true;
+    impStatus('Не удалось открыть файл: ' + (err?.message || err), 'err');
+  }
+}
+$('#imp-file').onchange = (e) => { loadFile(e.target.files[0]); e.target.value = ''; };
+const dropZone = $('#imp-drop');
+['dragenter', 'dragover'].forEach((t) => dropZone.addEventListener(t, (e) => { e.preventDefault(); dropZone.classList.add('over'); }));
+['dragleave', 'drop'].forEach((t) => dropZone.addEventListener(t, () => dropZone.classList.remove('over')));
+dropZone.addEventListener('drop', (e) => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+const stage = $('.stage');
+stage.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('dragover'); });
+stage.addEventListener('dragleave', (e) => { if (e.target === stage || !stage.contains(e.relatedTarget)) stage.classList.remove('dragover'); });
+stage.addEventListener('drop', (e) => { e.preventDefault(); stage.classList.remove('dragover'); loadFile(e.dataTransfer.files[0]); });
+
+function showImported(ents, title, underlay) {
+  importMode = true;
+  viewer.selected = null;
+  const bb = entsBBox(ents);
+  drawing = { plan: { title, rooms: [] }, ents, bbox: bb, underlay };
+  for (const l of ['IMP-WALLS', 'IMP-WALLS-FILL', 'IMP-LINES', 'IMP-CURVES', 'IMP-FILL', 'IMP-TEXT']) viewer.hidden.delete(l);
+  renderLayers();
+  viewer.setDrawing(drawing);
+  viewer.fit();
+  $('#imp-cal').disabled = false;
+}
+
+$('#imp-go').onclick = async () => {
+  if (!src) return;
+  const btn = $('#imp-go');
+  btn.disabled = true;
+  const mode = impMode();
+  const pageNo = Math.min(src.pages, Math.max(1, +$('#imp-page').value || 1));
+  const N = Math.max(1, +$('#imp-scale').value || 100);
+  const title = src.name.replace(/\.[^.]+$/, '') + (src.pages > 1 ? ` (лист ${pageNo})` : '');
+  const t0 = performance.now();
+  try {
+    if (mode === 'ai') {
+      if (!keyInput.value.trim()) {
+        document.querySelector('.tab[data-tab=ai]').click(); $('#key-box').open = true; keyInput.focus();
+        $('#ai-status').className = 'status err'; $('#ai-status').textContent = 'Для распознавания нужен ключ API Anthropic.';
+        return;
+      }
+      impStatus('Готовлю изображение…');
+      const { canvas } = await rasterize(src, pageNo, 200, 1568);
+      const data = canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
+      const { askClaude } = await import('./ai.js');
+      cmdCur('_CLAUDE распознать ' + src.name);
+      const res = await askClaude({ apiKey: keyInput.value.trim(), model: $('#ai-model').value, prompt: $('#imp-hint').value.trim(), image: data, onStatus: (t) => impStatus(t) });
+      logMsg(`<b>✳ Claude:</b> ${esc(res.comment || 'Планировка распознана.')}`);
+      await setPlan({ title: res.title || title, rooms: res.rooms }, { animate: true, fit: true });
+      impStatus(`Распознано помещений: ${res.rooms.length}. План можно редактировать на вкладке «Помещения».`, 'ok');
+      return;
+    }
+    let ents, underlay = null, info;
+    const pre = await rasterize(src, pageNo, src.kind === 'pdf' ? 200 : +$('#imp-dpi').value || 150, mode === 'trace' ? 5000 : 2500);
+    const k = pre.mmPerPx * N;
+    underlay = { img: pre.canvas, x0: 0, y0: 0, x1: pre.canvas.width * k, y1: pre.canvas.height * k };
+    if (mode === 'vector') {
+      if (src.kind !== 'pdf') throw new Error('Векторы есть только в PDF. Выберите «Трассировка».');
+      ents = await pdfVectors(src, pageNo, N, (t) => impStatus(t));
+      if (ents.length < 5) {
+        impStatus('В PDF почти нет векторов (похоже на скан): переключаю на трассировку…');
+        document.querySelector('input[value=trace]').checked = true; syncImportUi();
+      } else info = `векторов: ${ents.length}`;
+    }
+    if (!info) {
+      const r = await traceRaster(pre.canvas, pre.mmPerPx, N, {
+        threshold: +$('#imp-thr').value, curves: $('#imp-curves').checked, invert: $('#imp-invert').checked, minLenMm: 0,
+      }, (t) => impStatus(t));
+      ents = r.ents;
+      info = `линий ${r.stats.lines}, стен ${r.stats.walls}, кривых ${r.stats.curves} (растр ${r.stats.size}, порог ${r.stats.threshold})`;
+    }
+    showImported(ents, title, underlay);
+    const sec = ((performance.now() - t0) / 1000).toFixed(1);
+    impStatus(`Готово за ${sec} с: ${info}. Проверьте масштаб калибровкой и скачайте DXF.`, 'ok');
+    cmdLog(`Команда: _IMPORT  ${src.name} → ${ents.length} объектов`);
+  } catch (err) {
+    console.error(err);
+    impStatus('Ошибка: ' + (err?.status === 401 ? 'неверный ключ API' : err?.message || err), 'err');
+  } finally { btn.disabled = false; cmdCur(''); }
+};
+
+$('#imp-cal').onclick = () => {
+  if (!importMode) return;
+  const pts = [];
+  cv.classList.add('pick');
+  impStatus('Калибровка: щёлкните первую точку известного отрезка (Esc — отмена).');
+  cmdCur('_ALIGN  Первая точка:');
+  viewer.pick = (w) => {
+    pts.push(w);
+    if (pts.length === 1) { impStatus('Щёлкните вторую точку.'); cmdCur('_ALIGN  Вторая точка:'); return; }
+    viewer.pick = null; cv.classList.remove('pick'); cmdCur('');
+    const cur = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+    const real = parseFloat(String(prompt(`Сейчас между точками ${Math.round(cur)} мм. Введите реальное расстояние, мм:`, Math.round(cur)) || '').replace(',', '.'));
+    if (!real || !cur) { impStatus('Калибровка отменена.'); return; }
+    const f = real / cur;
+    scaleEnts(drawing.ents, f);
+    const u = drawing.underlay;
+    if (u) { u.x0 *= f; u.y0 *= f; u.x1 *= f; u.y1 *= f; }
+    drawing.bbox = entsBBox(drawing.ents);
+    viewer.setDrawing(drawing); viewer.fit();
+    impStatus(`Масштаб исправлен (×${f.toFixed(4)}). Можно скачивать DXF.`, 'ok');
+    cmdLog(`Команда: _SCALE  коэффициент ${f.toFixed(5)}`);
+  };
+};
+syncImportUi();
 
 // ---------- Старт ----------
 const saved = store.get('plan', null);

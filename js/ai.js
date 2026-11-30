@@ -41,10 +41,20 @@ const SYSTEM = `Ты опытный архитектор-планировщик 
 - Если передан текущий план и просьба его изменить — меняй только то, о чём просят, сохраняя остальное.
 Комментарий пиши кратко, по-русски.`;
 
-export async function askClaude({ apiKey, model, prompt, currentPlan, onStatus }) {
+export async function askClaude({ apiKey, model, prompt, currentPlan, image, onStatus }) {
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
   let content = prompt;
-  if (currentPlan?.rooms?.length) {
+  if (image) {
+    content = [
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
+      { type: 'text', text: `На изображении — план этажа (чертёж, эскиз или фото). Перенеси его в план из прямоугольных помещений:
+- определи все помещения, их назначение и названия (как подписаны на плане);
+- размеры бери из размерных линий и подписей площадей; если их нет — оцени по пропорциям, считая типовую межкомнатную дверь шириной 800 мм;
+- сохрани взаимное расположение комнат как на изображении (верх изображения — верх плана, ось Y направлена вверх);
+- помещения сложной формы разбей на прямоугольники с одинаковым названием.
+${prompt ? 'Дополнительно: ' + prompt : ''}` },
+    ];
+  } else if (currentPlan?.rooms?.length) {
     content = `Текущий план (JSON):\n${JSON.stringify({ title: currentPlan.title, rooms: currentPlan.rooms.map(({ name, type, x, y, w, h }) => ({ name, type, x, y, w, h })) })}\n\nЗадание: ${prompt}`;
   }
   onStatus?.('Claude проектирует планировку…');

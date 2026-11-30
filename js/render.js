@@ -13,6 +13,8 @@ export class Viewer {
     this.hidden = new Set();
     this.drawing = null;
     this.selected = null;
+    this.showUnderlay = true;
+    this.pick = null; // калибровка: функция, которая получает точку
   }
   get dpr() { return window.devicePixelRatio || 1; }
   resize() {
@@ -47,7 +49,7 @@ export class Viewer {
   setDrawing(d) { this.drawing = d; this.draw(); }
 
   color(layer) {
-    if (this.mode === 'sheet') return layer === 'A-WALL-PATT' ? '#9a9a9a' : (layer === 'A-GRID' ? '#555' : '#111');
+    if (this.mode === 'sheet') return layer === 'A-WALL-PATT' || layer === 'IMP-WALLS-FILL' || layer === 'IMP-FILL' ? '#9a9a9a' : (layer === 'A-GRID' ? '#555' : '#111');
     const L = LAYERS.find((l) => l.name === layer);
     return ACI[L?.color ?? 7];
   }
@@ -63,6 +65,13 @@ export class Viewer {
     if (!sheet && !opts.noGrid) this.grid(ctx);
     if (!this.drawing) return;
     const S = (p) => this.toScreen(p);
+    const u = this.drawing.underlay;
+    if (u && this.showUnderlay && !opts.noUi) {
+      const [ux, uy] = S([u.x0, u.y1]);
+      ctx.globalAlpha = sheet ? 0.35 : 0.18;
+      ctx.drawImage(u.img, ux, uy, (u.x1 - u.x0) * this.scale, (u.y1 - u.y0) * this.scale);
+      ctx.globalAlpha = 1;
+    }
     const lw = sheet ? 1 : 1;
     // подсветка выбранного помещения
     if (this.selected && !opts.noUi) {
@@ -102,7 +111,8 @@ export class Viewer {
           const c = S(e.p);
           ctx.save(); ctx.translate(c[0], c[1]); if (e.rot) ctx.rotate(-e.rot * Math.PI / 180);
           ctx.font = `${px * 1.15}px "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
-          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          if (e.al === 'bl') { ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.font = `${px * 1.38}px Arial, sans-serif`; }
+          else { ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; }
           if (e.bg) { const w = ctx.measureText(e.s).width; ctx.fillStyle = sheet ? 'rgba(255,255,255,.85)' : 'rgba(30,33,40,.8)'; ctx.fillRect(-w / 2 - 2, -px * 0.65, w + 4, px * 1.3); ctx.fillStyle = col; }
           ctx.fillText(e.s, 0, 0); ctx.restore();
           break;

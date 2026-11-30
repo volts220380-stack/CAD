@@ -57,7 +57,9 @@ export function toDXF(drawing) {
       }
       case 'text':
         g(0, 'TEXT'); g(8, e.l); g(10, n(e.p[0])); g(20, n(e.p[1])); g(30, 0); g(40, n(e.h)); g(1, uni(e.s));
-        g(50, n(e.rot || 0)); g(41, 0.8); g(72, 1); g(11, n(e.p[0])); g(21, n(e.p[1])); g(31, 0); g(73, 2); break;
+        g(50, n(e.rot || 0)); g(41, e.al === 'bl' ? 1 : 0.8);
+        if (e.al !== 'bl') { g(72, 1); g(11, n(e.p[0])); g(21, n(e.p[1])); g(31, 0); g(73, 2); }
+        break;
       case 'dim':
         expandDim(e).forEach(ent); break;
     }
@@ -90,7 +92,10 @@ export function toSCR(drawing) {
         break;
       }
       case 'solid': { const [p1, p2, p3, p4] = e.pts; cmd('_.SOLID', pt(p1), pt(p2), pt(p4), pt(p3), ''); break; }
-      case 'text': cmd('_.-TEXT', '_J', '_MC', pt(e.p), n(e.h), n(e.rot || 0), uni(e.s)); break;
+      case 'text':
+        if (e.al === 'bl') cmd('_.-TEXT', pt(e.p), n(e.h), n(e.rot || 0), uni(e.s));
+        else cmd('_.-TEXT', '_J', '_MC', pt(e.p), n(e.h), n(e.rot || 0), uni(e.s));
+        break;
       case 'dim': cmd('_.DIMLINEAR', pt(e.a), pt(e.b), e.horiz ? '_H' : '_V', pt(e.horiz ? [(e.a[0] + e.b[0]) / 2, e.at[1]] : [e.at[0], (e.a[1] + e.b[1]) / 2])); break;
     }
   }
