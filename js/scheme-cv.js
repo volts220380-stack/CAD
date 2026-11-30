@@ -394,3 +394,91 @@ export function autoSymbolBox(canvas, cx, cy) {
   r += 2;
   return { x: Math.round(cx - r), y: Math.round(cy - r), w: 2 * r, h: 2 * r };
 }
+
+// ---------- Автопоиск повторяющихся значков (без образца) ----------
+// Кандидаты — компактные контрастные пятна, отделённые от фона; похожие группируются,
+// группы от 3 штук считаются видами значков. exclude — области надписей.
+export async function discoverSymbols(canvas, opt = {}, onStatus) {
+  const { g, W, H } = grayOf(canvas);
+  const GX = new Float32Array(W * H), GY = new Float32Array(W * H);
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; GX[i] = Math.abs(g[i + 1] - g[i - 1]); GY[i] = Math.abs(g[i + W] - g[i - W]); }
+  const integ = (A) => { const I = new Float64Array((W + 1) * (H + 1)); for (let y = 0; y < H; y++) { let rs = 0; for (let x = 0; x < W; x++) { rs += A[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + rs; } } return I; };
+  const IX = integ(GX), IY = integ(GY);
+  const sumI = (I, x0, y0, x1, y1) => { x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0)); x1 = Math.min(W, Math.round(x1)); y1 = Math.min(H, Math.round(y1)); if (x1 <= x0 || y1 <= y0) return 0; return (I[y1 * (W + 1) + x1] - I[y0 * (W + 1) + x1] - I[y1 * (W + 1) + x0] + I[y0 * (W + 1) + x0]) / ((x1 - x0) * (y1 - y0)); };
+  const M = Math.max(W, H);
+  const sizes = [0.012, 0.016, 0.021, 0.028].map((f) => Math.round(M * f));
+  const inEx = (x, y) => (opt.exclude || []).some(([a, b, c, d]) => x >= a && x <= c && y >= b && y <= d);
+  let cands = [];
+  onStatus?.('Ищу значки: кандидаты…'); await tick();
+  for (const s of sizes) {
+    const step = Math.max(2, Math.round(s / 6)), h = s / 2, bw = Math.max(2, s / 4);
+    const sc = [];
+    for (let y = s; y < H - s; y += step) for (let x = s; x < W - s; x += step) {
+      const gx = sumI(IX, x - h, y - h, x + h, y + h), gy = sumI(IY, x - h, y - h, x + h, y + h);
+      const inner = gx + gy;
+      if (inner < 12 || Math.min(gx, gy) < inner * 0.3) continue; // значок «изотропен», линия — нет
+      // четыре полосы снаружи: у значка все спокойные, линия или стена проходит хотя бы через одну
+      const strip = (x0, y0, x1, y1) => sumI(IX, x0, y0, x1, y1) + sumI(IY, x0, y0, x1, y1);
+      // допускаем две «занятые» полосы: через значок может проходить трасса (диффузор на воздуховоде)
+      const st4 = [strip(x - h, y - h - bw, x + h, y - h), strip(x - h, y + h, x + h, y + h + bw), strip(x - h - bw, y - h, x - h, y + h), strip(x + h, y - h, x + h + bw, y + h)].sort((p, q) => p - q);
+      const ring = st4[1];
+      const v = inner - ring * 2.2;
+      if (v > 8) sc.push({ x, y, s, v });
+    }
+    sc.sort((p, q) => q.v - p.v);
+    const keep = [];
+    for (const c of sc) {
+      if (keep.length > 250) break;
+      if (keep.some((k) => Math.abs(k.x - c.x) < c.s && Math.abs(k.y - c.y) < c.s)) continue;
+      if (inEx(c.x, c.y)) continue;
+      keep.push(c);
+    }
+    cands = cands.concat(keep);
+  }
+  // между масштабами: оставляем лучший кандидат на месте
+  cands.sort((p, q) => q.v - p.v);
+  const uniq = [];
+  for (const c of cands) if (!uniq.some((u) => Math.hypot(u.x - c.x, u.y - c.y) < Math.max(u.s, c.s) * 0.6)) uniq.push(c);
+  cands = uniq;
+  // дескриптор: 12×12 нормированная яркость
+  const D = 12;
+  const desc = (c) => {
+    const v = new Float32Array(D * D); let m = 0;
+    for (let j = 0; j < D; j++) for (let i = 0; i < D; i++) {
+      const x = Math.round(c.x - c.s / 2 + ((i + 0.5) * c.s) / D), y = Math.round(c.y - c.s / 2 + ((j + 0.5) * c.s) / D);
+      const val = g[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))]; v[j * D + i] = val; m += val;
+    }
+    m /= D * D; let nn = 0; for (let k = 0; k < v.length; k++) { v[k] -= m; nn += v[k] * v[k]; } nn = Math.sqrt(nn) || 1;
+    for (let k = 0; k < v.length; k++) v[k] /= nn;
+    return v;
+  };
+  for (const c of cands) c.d = desc(c);
+  onStatus?.(`Ищу значки: сравниваю ${cands.length} кандидатов…`); await tick();
+  const dot = (a, b) => { let s = 0; for (let k = 0; k < a.length; k++) s += a[k] * b[k]; return s; };
+  const clusters = [];
+  cands.sort((p, q) => q.v - p.v);
+  for (const c of cands) {
+    let best = null, bs = 0.82;
+    for (const cl of clusters) { if (Math.abs(cl.s - c.s) > cl.s * 0.3) continue; const sim = dot(cl.rep.d, c.d); if (sim > bs) { bs = sim; best = cl; } }
+    if (best) { if (!best.m.some((q) => Math.hypot(q.x - c.x, q.y - c.y) < c.s * 0.7)) best.m.push(c); }
+    else clusters.push({ rep: c, s: c.s, m: [c] });
+  }
+  const groups = clusters.filter((cl) => cl.m.length >= 3).sort((a, b) => b.m.length - a.m.length);
+  // уточнение: поиск по образцу-представителю
+  const out = [];
+  for (const cl of groups.slice(0, 5)) {
+    const r = cl.rep, s = Math.round(r.s * 1.1);
+    const tpl = { x: Math.round(r.x - s / 2), y: Math.round(r.y - s / 2), w: s, h: s };
+    const hits = await findSymbols(canvas, tpl, { threshold: opt.threshold ?? 0.7 }, onStatus);
+    if (hits.length > Math.max(80, cl.m.length * 4)) continue; // текстура (пол, стены), а не значки
+    const fresh = hits.filter((h) => !inEx(h.x, h.y) && !out.some((o) => o.hits.some((q) => Math.hypot(q.x - h.x, q.y - h.y) < Math.max(q.r, h.r))));
+    if (fresh.length < 3) continue;
+    // цвет образца — подсказка типа (красный короб — ИПР)
+    const d = canvas.getContext('2d').getImageData(tpl.x, tpl.y, tpl.w, tpl.h).data;
+    let rr = 0, gg = 0, bb = 0; for (let k = 0; k < d.length; k += 4) { rr += d[k]; gg += d[k + 1]; bb += d[k + 2]; }
+    const n = d.length / 4; rr /= n; gg /= n; bb /= n;
+    const guess = rr - gg > 40 && rr - bb > 40 ? 'manual_call_point' : 'other';
+    out.push({ tpl, hits: fresh, guess });
+  }
+  return out;
+}
