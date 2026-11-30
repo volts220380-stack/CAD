@@ -3,7 +3,7 @@ import { Viewer } from './render.js';
 import { toDXF, toSCR, download } from './export.js';
 import { openSource, rasterize, pdfVectors, traceRaster, entsBBox, scaleEnts } from './importer.js';
 import { warpPerspective, buildScheme, BLOCKS, DEVICE_TYPES } from './scheme.js';
-import { detectWalls, findSymbols } from './scheme-cv.js';
+import { detectWalls, findSymbols, detectBuilding, detectColorLines, autoSymbolBox, insidePoly } from './scheme-cv.js';
 import { ocrLines } from './importer.js';
 
 const $ = (s) => document.querySelector(s);
@@ -352,6 +352,16 @@ async function showPreview() {
   viewer.showUnderlay = true; $('#imp-under').checked = true;
   showImported([], src.name, { img: r.canvas, x0: 0, y0: 0, x1: r.canvas.width * k, y1: r.canvas.height * k, k });
   $('#imp-persp').disabled = false;
+  // автопоиск здания: контур показываем пунктиром, по нему можно выпрямить в один клик
+  src.building = null;
+  try { src.building = detectBuilding(r.canvas); } catch (e) { console.warn(e); }
+  if (src.building) {
+    const Hh = r.canvas.height, W2 = (p) => [p[0] * k, (Hh - p[1]) * k];
+    drawing.ents = src.building.quad.map((p, i, q) => ({ t: 'line', l: 'A-GRID', a: W2(p), b: W2(q[(i + 1) % 4]) }));
+    viewer.draw();
+    $('#imp-persp-auto').hidden = false;
+    $('#imp-persp-info').textContent = 'Здание найдено автоматически (пунктир). Нажмите «Выпрямить по найденному» или укажите углы вручную.';
+  } else $('#imp-persp-auto').hidden = true;
   syncImportUi();
 }
 $('#imp-page').onchange = () => src && showPreview();
@@ -372,32 +382,40 @@ $('#imp-persp').onclick = () => {
     if (pts.length < 4) { cmdCur(`_PERSPECTIVE  Угол ${pts.length + 1} из 4:`); return; }
     viewer.pick = null; cv.classList.remove('pick'); cmdCur('');
     const H = src.preview.canvas.height;
-    const px = pts.map(([x, y]) => [x / base.k, H - y / base.k]);
+    rectifyWith(pts.map(([x, y]) => [x / base.k, H - y / base.k]), base.k);
+  };
+};
+$('#imp-persp-auto').onclick = () => { if (src?.building && !src.rect) rectifyWith(src.building.quad, drawing.underlay.k); };
+
+function rectifyWith(px, baseK) {
     const side = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    // порядок точек: по кругу от левой верхней
+    const c = px.reduce((s, p) => [s[0] + p[0] / 4, s[1] + p[1] / 4], [0, 0]);
+    px = px.slice().sort((p1, p2) => Math.atan2(p1[1] - c[1], p1[0] - c[0]) - Math.atan2(p2[1] - c[1], p2[0] - c[0]));
+    let s0 = 0; px.forEach((p, i) => { if (p[0] + p[1] < px[s0][0] + px[s0][1]) s0 = i; });
+    px = [0, 1, 2, 3].map((i) => px[(s0 + i) % 4]);
     const wPx = (side(px[0], px[1]) + side(px[2], px[3])) / 2, hPx = (side(px[1], px[2]) + side(px[3], px[0])) / 2;
-    const guess = `${Math.round(Math.max(wPx, hPx) * base.k / 100) * 100}×${Math.round(Math.min(wPx, hPx) * base.k / 100) * 100}`;
-    const ans = prompt('Реальные размеры выделенного контура, мм (длинная × короткая сторона):', guess);
+    const guess = `${Math.round(Math.max(wPx, hPx) * baseK / 100) * 100}×${Math.round(Math.min(wPx, hPx) * baseK / 100) * 100}`;
+    const ans = prompt('Реальные размеры здания (контура), мм — длинная × короткая сторона.\nЕсли не знаете точно — оставьте оценку, масштаб можно поправить калибровкой:', guess);
     const m = String(ans || '').replace(/\s/g, '').match(/(\d+(?:[.,]\d+)?)[x×хХ*](\d+(?:[.,]\d+)?)/);
-    if (!m) { drawing.ents = []; viewer.draw(); impStatus('Выпрямление отменено.'); return; }
-    let A = parseFloat(m[1].replace(',', '.')), B = parseFloat(m[2].replace(',', '.'));
-    // длинная сторона — та, что длиннее на картинке
+    if (!m) { impStatus('Выпрямление отменено.'); return; }
+    const A = parseFloat(m[1].replace(',', '.')), B = parseFloat(m[2].replace(',', '.'));
     const longIsW = wPx >= hPx;
-    const realW = longIsW ? A : B, realH = longIsW ? B : A;
+    const realW = longIsW ? Math.max(A, B) : Math.min(A, B), realH = longIsW ? Math.min(A, B) : Math.max(A, B);
     const outW = Math.round(Math.min(3000, Math.max(1200, wPx * 1.3))), outH = Math.round(outW * realH / realW);
     impStatus('Выпрямляю…');
     setTimeout(() => {
-      const c = warpPerspective(src.preview.canvas, px, outW, outH);
-      src.rect = { canvas: c, mmPerPx: realW / outW };
+      const cc = warpPerspective(src.preview.canvas, px, outW, outH);
+      src.rect = { canvas: cc, mmPerPx: realW / outW };
       samples = []; renderSamples();
       const k = src.rect.mmPerPx;
-      showImported([], src.name, { img: c, x0: 0, y0: 0, x1: c.width * k, y1: c.height * k, k });
-      $('#imp-persp-reset').hidden = false;
+      showImported([], src.name, { img: cc, x0: 0, y0: 0, x1: cc.width * k, y1: cc.height * k, k });
+      $('#imp-persp-reset').hidden = false; $('#imp-persp-auto').hidden = true;
       $('#imp-persp-info').textContent = `Выпрямлено: ${realW}×${realH} мм (${outW}×${outH} px). Масштаб берётся из размеров.`;
-      impStatus('Перспектива исправлена. Выберите способ и нажмите «Преобразовать».', 'ok');
+      impStatus('Перспектива исправлена. Теперь укажите образцы значков и нажмите «Преобразовать».', 'ok');
       syncImportUi();
     }, 30);
-  };
-};
+}
 $('#imp-persp-reset').onclick = () => showPreview();
 
 // ---------- Оборудование по образцу ----------
@@ -416,7 +434,7 @@ function sampleMarkers() {
 function renderSamples() {
   const box = $('#imp-sym-list');
   $('#imp-sym-add').disabled = !src?.preview;
-  if (!samples.length) { box.textContent = 'Выберите тип и обведите один значок на картинке: щёлкните два противоположных угла. Найдутся все такие же.'; }
+  if (!samples.length) { box.textContent = 'Выберите тип и дважды щёлкните по центру одного значка (или обведите его двумя углами). Найдутся все такие же.'; }
   else {
     box.innerHTML = '';
     samples.forEach((sm, i) => {
@@ -439,7 +457,7 @@ $('#imp-sym-add').onclick = () => {
   if (drawing.final) { showImported(sampleMarkers(), src.name, drawing.underlay); drawing.final = false; }
   const pts = [];
   cv.classList.add('pick');
-  impStatus('Щёлкните левый верхний и правый нижний угол вокруг одного значка (Esc — отмена).');
+  impStatus('Дважды щёлкните по центру значка — размер определится сам. Или щёлкните два угла рамки вокруг него. Esc — отмена.');
   cmdCur('_SELECTSIMILAR  Первый угол:');
   viewer.pick = async (w) => {
     pts.push(w);
@@ -451,7 +469,8 @@ $('#imp-sym-add').onclick = () => {
       const cs = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].map(([x, y]) => src.rect.canvas.toSrc(x, y));
       a = [Math.min(...cs.map((q) => q[0])), Math.min(...cs.map((q) => q[1]))]; b = [Math.max(...cs.map((q) => q[0])), Math.max(...cs.map((q) => q[1]))];
     }
-    const tpl = { x: Math.round(Math.min(a[0], b[0])), y: Math.round(Math.min(a[1], b[1])), w: Math.round(Math.abs(a[0] - b[0])), h: Math.round(Math.abs(a[1] - b[1])) };
+    let tpl = { x: Math.round(Math.min(a[0], b[0])), y: Math.round(Math.min(a[1], b[1])), w: Math.round(Math.abs(a[0] - b[0])), h: Math.round(Math.abs(a[1] - b[1])) };
+    if (tpl.w < 6 && tpl.h < 6) tpl = autoSymbolBox(src.preview.canvas, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); // щелчок в одну точку
     if (tpl.w < 4 || tpl.h < 4) { impStatus('Слишком маленькая рамка, обведите значок целиком.', 'err'); return; }
     const sm = { type: $('#imp-sym-type').value, tpl, hits: [] };
     await runSample(sm);
@@ -522,13 +541,39 @@ $('#imp-go').onclick = async () => {
         }
       }
       impStatus('Ищу стены…');
-      const wr = await detectWalls(C, { mmPerPx: b.real ? kk : 0, frame: b.real, exclude }, (t) => impStatus(t));
-      const devices = samples.flatMap((sm) => hitsOnPlan(sm).map((h) => ({ type: sm.type, x: h.x, y: h.y })));
-      const built = buildScheme({ walls: wr.walls, doors: wr.doors, windows: [], stairs: [], rooms: [], texts, devices }, C.width, C.height, kk);
+      const wr = await detectWalls(C, { mmPerPx: b.real ? kk : 0, frame: b.real, exclude, doors: $('#imp-doors').checked }, (t) => impStatus(t));
+      let devices = samples.flatMap((sm) => hitsOnPlan(sm).map((h) => ({ type: sm.type, x: h.x, y: h.y })));
+      let ducts = [];
+      if ($('#imp-ducts').checked) ducts = await detectColorLines(C, { mmPerPx: b.real ? kk : 0, exclude: samples.flatMap((sm) => hitsOnPlan(sm).map((h) => [h.x - h.r * 1.15, h.y - h.r * 1.15, h.x + h.r * 1.15, h.y + h.r * 1.15])) }, (t) => impStatus(t));
+      // без выпрямления: всё вне найденного здания (заголовки, кнопки интерфейса) отбрасываем
+      if (!b.real && src.building) {
+        const hull = src.building.hull, inn = (x, y) => insidePoly(hull, [x, y]);
+        wr.walls = wr.walls.filter((w) => inn((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2));
+        wr.doors = wr.doors.filter((d) => inn(d.x, d.y));
+        texts = texts.filter((t) => inn(t.x, t.y));
+        devices = devices.filter((d) => inn(d.x, d.y));
+        ducts = ducts.filter((d) => d.pts.some(([x, y]) => inn(x, y)));
+      }
+      // трассы разорваны значками (диффузоры, решётки): дотягиваем концы до центра ближайшего значка
+      const nodes = samples.flatMap((sm) => hitsOnPlan(sm));
+      for (const dct of ducts) for (const end of [0, 1]) {
+        const p0 = end ? dct.pts.at(-1) : dct.pts[0];
+        let best = null, bd = Infinity;
+        for (const nd of nodes) { const dd = Math.hypot(nd.x - p0[0], nd.y - p0[1]); if (dd < nd.r * 2.2 && dd < bd) { bd = dd; best = nd; } }
+        if (!best || bd < 1) continue;
+        // ломаем под прямым углом, чтобы трасса оставалась ортогональной
+        const prev = end ? dct.pts.at(-2) : dct.pts[1];
+        const horiz = prev && Math.abs(prev[1] - p0[1]) < Math.abs(prev[0] - p0[0]);
+        const corner = horiz ? [best.x, p0[1]] : [p0[0], best.y];
+        const add = Math.hypot(corner[0] - best.x, corner[1] - best.y) > 1 ? [corner, [best.x, best.y]] : [[best.x, best.y]];
+        if (end) dct.pts.push(...add); else dct.pts.unshift(...add.reverse());
+      }
+      const built = buildScheme({ walls: wr.walls, doors: wr.doors, windows: [], stairs: [], rooms: [], texts, devices, ducts }, C.width, C.height, kk);
       ents = built.ents;
       underlay = { img: C, x0: 0, y0: 0, x1: C.width * kk, y1: C.height * kk, k: kk };
       const cnt = Object.entries(built.counts).map(([n, c]) => `${BLOCKS[n].desc.toLowerCase()}: ${c}`).join(', ');
-      info = `стен ${wr.walls.length}, проёмов ${wr.doors.length}, надписей ${texts.length}` + (cnt ? `; ${cnt}` : '');
+      const dl = Object.entries(built.ductLen || {}).map(([n, v]) => `${n === 'red' ? 'красные' : n === 'blue' ? 'синие' : n === 'green' ? 'зелёные' : 'жёлтые'} трассы ${(v / 1000).toFixed(1)} м`).join(', ');
+      info = `стен ${wr.walls.length}, проёмов ${wr.doors.length}, надписей ${texts.length}` + (cnt ? `; ${cnt}` : '') + (dl ? `; ${dl}` : '');
       showImported(ents, title, underlay);
       drawing.final = true;
       impStatus(`Готово за ${((performance.now() - t0) / 1000).toFixed(1)} с: ${info}. Сверьте с подложкой и скачайте DXF.`, 'ok');

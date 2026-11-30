@@ -1,3 +1,4 @@
+import { dilate, thinZS, traceSkeleton, joinPolylines, dpIdx } from './importer.js';
 // Бесплатное распознавание схем и 3D-рендеров прямо в браузере (без ИИ):
 // стены — по светлым «гребням» верхних граней и по контрастным краям,
 // оборудование — поиск значков по образцу (нормированная корреляция).
@@ -111,7 +112,7 @@ function mergeParallel(lines, sep, gapJoin, pick) {
   return groups.filter((G) => !G.weak).map((G) => {
     G.parts.sort((p, q) => p[0] - q[0]);
     const segs = [];
-    for (const [a, b] of G.parts) { const s = segs.at(-1); if (s && a <= s[1] + 2) s[1] = Math.max(s[1], b); else segs.push([a, b]); }
+    for (const [a, b] of G.parts) { const s = segs.at(-1); if (s && a <= s[1] + (mergeParallel.joinSmall || 2)) s[1] = Math.max(s[1], b); else segs.push([a, b]); }
     return { c: G.c, segs };
   });
 }
@@ -140,8 +141,13 @@ export async function detectWalls(canvas, opt = {}, onStatus) {
     .concat(extractLines(ev, W, H, false, minEdge, 2, 4).map((l) => ({ ...l, k: 'e' })));
   // горизонтальные стены на рендере видны с гранью: группа «верх + грань» шириной до ~0,9 м,
   // за положение стены берём нижнюю кромку (основание стены на уровне пола)
+  mergeParallel.joinSmall = px(300, 0.004);
   const H2 = mergeParallel(hl, Math.max(4, px(900, 0.012)), px(1800, 0.02), 'max');
   const V2 = mergeParallel(vl, Math.max(3, px(300, 0.004)), px(1800, 0.02), 'ridge');
+  mergeParallel.joinSmall = 2;
+  // мелкие разрывы (блики, значки) сшиваем, короткие обрывки отбрасываем
+  const minSeg = px(450, 0.006);
+  for (const G of H2.concat(V2)) G.segs = G.segs.filter(([a, b]) => b - a >= minSeg);
   const walls = [], doors = [];
   const doorMin = px(600, 0.006), doorMax = px(1700, 0.018);
   const push = (G, horiz) => {
@@ -150,7 +156,8 @@ export async function detectWalls(canvas, opt = {}, onStatus) {
       const nx = G.segs[i + 1];
       if (nx) {
         const gap = nx[0] - b;
-        if (gap >= doorMin && gap <= doorMax) {
+        const lenA = b - a, lenB = nx[1] - nx[0];
+        if (opt.doors && gap >= doorMin && gap <= doorMax && lenA >= gap * 1.2 && lenB >= gap * 1.2) {
           const m = (b + nx[0]) / 2;
           walls.push(horiz ? { x1: b, y1: G.c, x2: nx[0], y2: G.c, kind: 'interior' } : { x1: G.c, y1: b, x2: G.c, y2: nx[0], kind: 'interior' });
           doors.push({ x: horiz ? m : G.c, y: horiz ? G.c : m, width_mm: mm ? Math.min(1200, gap * mm * 0.9) : 900 });
@@ -237,4 +244,153 @@ export async function findSymbols(canvas, tpl, opt = {}, onStatus) {
   const out = [];
   for (const hh of hits) if (!out.some((o) => Math.hypot(o.x - hh.x, o.y - hh.y) < Math.max(o.r, hh.r) * 1.2)) out.push(hh);
   return out;
+}
+
+// ---------- Автопоиск здания ----------
+// Здание на скриншоте/рендере — самая большая область с «текстурой» (рёбра, грани),
+// фон и панели интерфейса гладкие. Возвращает 4 угла (для выпрямления) и контур.
+export function detectBuilding(canvas) {
+  const { g, W, H } = grayOf(canvas);
+  const s = Math.max(1, Math.round(Math.max(W, H) / 450)); // уменьшение ~450 px
+  const w = Math.floor(W / s), h = Math.floor(H / s);
+  const tex = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    let acc = 0;
+    for (let yy = 0; yy < s; yy++) for (let xx = 0; xx < s; xx++) {
+      const i = (y * s + yy) * W + x * s + xx;
+      if (i + W + 1 < g.length) acc += Math.abs(g[i + 1] - g[i]) + Math.abs(g[i + W] - g[i]);
+    }
+    tex[y * w + x] = acc / (s * s);
+  }
+  // сглаживание окном 7×7 и порог
+  const sm = new Float32Array(w * h), R = 3;
+  for (let y = R; y < h - R; y++) for (let x = R; x < w - R; x++) {
+    let a = 0; for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) a += tex[(y + dy) * w + x + dx];
+    sm[y * w + x] = a / ((2 * R + 1) ** 2);
+  }
+  const sorted = Array.from(sm).filter((v) => v > 0).sort((a, b) => a - b);
+  const thr = Math.max(1.2, sorted[Math.floor(sorted.length * 0.45)] || 1.5);
+  const m = new Uint8Array(w * h);
+  for (let i = 0; i < m.length; i++) m[i] = sm[i] > thr;
+  // крупнейшая связная область
+  const lab = new Int32Array(w * h); let best = 0, bestN = 0, id = 0;
+  for (let i = 0; i < m.length; i++) {
+    if (!m[i] || lab[i]) continue;
+    id++; let n = 0; const st = [i]; lab[i] = id;
+    while (st.length) { const j = st.pop(); n++; const x = j % w, y = (j / w) | 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; const k = yy * w + xx; if (m[k] && !lab[k]) { lab[k] = id; st.push(k); } } }
+    if (n > bestN) { bestN = n; best = id; }
+  }
+  if (!best || bestN < w * h * 0.05) return null;
+  const pts = [];
+  for (let i = 0; i < lab.length; i++) if (lab[i] === best) pts.push([(i % w + 0.5) * s, (((i / w) | 0) + 0.5) * s]);
+  const hull = convexHull(pts);
+  // углы четырёхугольника: крайние точки по диагоналям
+  const pick = (f) => hull.reduce((a, b) => (f(b) > f(a) ? b : a));
+  const quad = [pick(([x, y]) => -x - y), pick(([x, y]) => x - y), pick(([x, y]) => x + y), pick(([x, y]) => -x + y)];
+  return { quad, hull };
+}
+
+export function convexHull(pts) {
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo.at(-2), lo.at(-1), q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of p.reverse()) { while (up.length >= 2 && cr(up.at(-2), up.at(-1), q) <= 0) up.pop(); up.push(q); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+
+export function insidePoly(poly, [x, y]) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+
+// ---------- Цветные линии: воздуховоды, трубопроводы, трассы ----------
+export const LINE_COLORS = {
+  red: { test: (r, g, b) => r - g > 55 && r - b > 55, aci: 1, layer: 'M-DUCT-RED', desc: 'Воздуховод / трасса (красная)' },
+  blue: { test: (r, g, b) => b - r > 45 && b - g > 25, aci: 5, layer: 'M-DUCT-BLUE', desc: 'Воздуховод / трасса (синяя)' },
+  green: { test: (r, g, b) => g - r > 45 && g - b > 35, aci: 3, layer: 'M-DUCT-GREEN', desc: 'Трубопровод / трасса (зелёная)' },
+  yellow: { test: (r, g, b) => r > 150 && g > 140 && b < 90 && Math.abs(r - g) < 70, aci: 2, layer: 'M-DUCT-YELLOW', desc: 'Трасса (жёлтая)' },
+};
+
+export async function detectColorLines(canvas, opt = {}, onStatus) {
+  const W = canvas.width, H = canvas.height;
+  const d = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+  const mm = opt.mmPerPx || 0;
+  const px = (vmm, frac) => (mm ? vmm / mm : Math.max(W, H) * frac);
+  const minLen = px(1000, 0.02);
+  const out = [];
+  for (const [name, C] of Object.entries(LINE_COLORS)) {
+    const m = new Uint8Array(W * H);
+    let n = 0;
+    for (let i = 0, j = 0; i < m.length; i++, j += 4) if (C.test(d[j], d[j + 1], d[j + 2])) { m[i] = 1; n++; }
+    if (n < minLen * 2) continue;
+    for (const [x0, y0, x1, y1] of opt.exclude || []) for (let y = Math.max(0, y0 | 0); y <= Math.min(H - 1, y1 | 0); y++) m.fill(0, y * W + Math.max(0, x0 | 0), y * W + Math.min(W - 1, x1 | 0) + 1);
+    onStatus?.(`Цветные линии: ${C.desc.toLowerCase()}…`); await tick();
+    // убираем залитые пятна (кнопки, плашки, значки): у трассы толщина мала относительно длины
+    const maxThick = px(650, 0.012), lab = new Int32Array(W * H);
+    let cid = 0;
+    for (let i = 0; i < m.length; i++) {
+      if (!m[i] || lab[i]) continue;
+      cid++; const comp = [i]; lab[i] = cid;
+      let x0 = W, y0 = H, x1 = 0, y1 = 0;
+      for (let q = 0; q < comp.length; q++) {
+        const j = comp[q], x = j % W, y = (j / W) | 0;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const o of [1, -1, W, -W]) { const k2 = j + o; if (k2 >= 0 && k2 < m.length && m[k2] && !lab[k2]) { lab[k2] = cid; comp.push(k2); } }
+      }
+      const span = Math.max(x1 - x0, y1 - y0) + 1;
+      const thick = comp.length / span;
+      if (thick > maxThick || span < minLen * 0.5) for (const j of comp) m[j] = 0;
+    }
+    const area = m.reduce((a, v) => a + v, 0);
+    if (area < minLen) continue;
+    dilate(m, W, H);
+    await thinZS(m, W, H);
+    let polys = traceSkeleton(m, W, H).filter((p) => p.length >= 3);
+    polys = joinPolylines(polys, px(1200, 0.025)); // значки поверх трассы разрывают её
+    let total = 0;
+    const kept = [];
+    for (const pl of polys) {
+      const len = pl.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pl[i - 1][0], p[1] - pl[i - 1][1]) : 0), 0);
+      if (len < minLen) continue;
+      // упрощение и выравнивание звеньев по осям
+      const v = dpIdx(pl, 2.5).map((i) => pl[i].slice());
+      for (let i = 0; i < v.length - 1; i++) {
+        const dx = v[i + 1][0] - v[i][0], dy = v[i + 1][1] - v[i][1];
+        const a = Math.abs((Math.atan2(dy, dx) * 180) / Math.PI) % 180;
+        if (a < 14 || a > 166) v[i + 1][1] = v[i][1];
+        else if (Math.abs(a - 90) < 14) v[i + 1][0] = v[i][0];
+      }
+      kept.push(v); total += len;
+    }
+    const width = total ? Math.min(px(500, 0.01), Math.max(2, area / total)) : 0;
+    for (const v of kept) out.push({ color: name, pts: v, width });
+  }
+  return out;
+}
+
+// ---------- Образец одним щелчком: размер значка определяется автоматически ----------
+export function autoSymbolBox(canvas, cx, cy) {
+  const { g, W, H } = grayOf(canvas);
+  const grad = (x, y) => { const i = y * W + x; return Math.abs(g[i + 1] - g[i - 1]) + Math.abs(g[i + W] - g[i - W]); };
+  const ring = (r) => {
+    let a = 0, n = 0;
+    for (let t = -r; t <= r; t++) for (const [x, y] of [[cx + t, cy - r], [cx + t, cy + r], [cx - r, cy + t], [cx + r, cy + t]]) {
+      if (x < 1 || y < 1 || x >= W - 1 || y >= H - 1) continue; a += grad(x | 0, y | 0); n++;
+    }
+    return n ? a / n : 0;
+  };
+  // кольцо с максимальным контрастом — край значка; берём чуть шире него
+  let best = 6, bv = 0;
+  for (let r = 4; r < Math.min(120, W / 4, H / 4); r++) { const v = ring(r); if (v > bv * 1.0001) { bv = v; best = r; } if (r > best * 1.8 && r > 14) break; }
+  let r = best;
+  while (r < best * 1.6 && ring(r + 1) > bv * 0.35) r++;
+  r += 2;
+  return { x: Math.round(cx - r), y: Math.round(cy - r), w: 2 * r, h: 2 * r };
 }

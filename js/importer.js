@@ -268,20 +268,23 @@ export async function ocrLines(canvas, opt, onStatus) {
   const out = [];
   const collect = (data, map, sc = 1) => {
     for (const b of data.blocks || []) for (const par of b.paragraphs) for (const ln of par.lines) {
-      const words = ln.words.filter((w) => w.confidence >= (w.text.length >= 3 ? 40 : 60) && /[\p{L}\p{N}]/u.test(w.text));
+      const words = ln.words.filter((w) => /^№$/.test(w.text.trim()) || (w.confidence >= (w.text.length >= 3 ? 40 : 60) && /[\p{L}\p{N}]/u.test(w.text)));
       if (!words.length) continue;
       // строку разбиваем на группы слов без больших пробелов
       let group = [];
       const flush = () => {
         if (!group.length) return;
         const text = group.map((w) => w.text).join(' ').trim()
+          .replace(/^[^\p{L}\p{N}№]+/u, '').replace(/[NМ]º|N°|Ne(?=\s*\d)/g, '№').replace(/№\s*(\d)/g, '№ $1')
           .replace(/(\d)\s*[мm]\s*[?2²'"°*]+/g, '$1 м²').replace(/\b[мm][?2'"*](?=\s|$)/g, 'м²').replace(/[|]/g, '');
         const conf = group.reduce((s, w) => s + w.confidence, 0) / group.length;
         const x0 = Math.min(...group.map((w) => w.bbox.x0)), x1 = Math.max(...group.map((w) => w.bbox.x1));
         const y0 = Math.min(...group.map((w) => w.bbox.y0)), y1 = Math.max(...group.map((w) => w.bbox.y1));
         const hh = y1 - y0;
         group = [];
-        if (text.length === 1 && conf < 85) return;
+        if (!text || (text.length === 1 && conf < 85)) return;
+        if (/^\d$/.test(text)) return; // одиночная цифра — почти всегда шум (переплёты окон, значки)
+        if (text === '№') return;
         if (/^[a-z]{1,3}$/i.test(text) && conf < 90) return; // латинские обрывки — шум
         if (opt.cyrillic && !/[а-яё]/i.test(text) && !/^[\d№.,:×x\-+ ]+$/i.test(text) && conf < 88) return;
         if (hh / sc < 5 || hh / sc > Math.min(W, H) * 0.08) return;
@@ -399,7 +402,7 @@ function eraseInside(b, W, H, x0, y0, x1, y1) {
 // ---------- Геометрия кривых ----------
 const pathLen = (pl) => pl.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pl[i - 1][0], p[1] - pl[i - 1][1]) : 0), 0);
 
-function joinPolylines(polys, gap) {
+export function joinPolylines(polys, gap) {
   const dirAt = (pl, end) => {
     const n = Math.min(6, pl.length - 1);
     const [a, b] = end ? [pl[pl.length - 1 - n], pl[pl.length - 1]] : [pl[n], pl[0]];
@@ -615,7 +618,7 @@ function mergeLines(segs) {
   function mk(dir, [a, b], c) { return dir === 'h' ? { a: [a, c], b: [b, c] } : { a: [c, a], b: [c, b] }; }
 }
 
-function dpIdx(pts, eps) {
+export function dpIdx(pts, eps) {
   const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
   const st = [[0, pts.length - 1]];
   while (st.length) {
@@ -706,7 +709,7 @@ function strokes(bin, W, H, minRun, horiz) {
 }
 
 // Расширение 3×3: закрывает разрывы в тонких сглаженных линиях перед скелетизацией
-function dilate(b, W, H) {
+export function dilate(b, W, H) {
   const src = b.slice();
   for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
     const i = y * W + x;
@@ -716,7 +719,7 @@ function dilate(b, W, H) {
 }
 
 // Утончение Чжана — Суэня
-async function thinZS(b, W, H, onStatus) {
+export async function thinZS(b, W, H, onStatus) {
   let changed = true, it = 0;
   const del = [];
   while (changed && it < 40) {
@@ -743,7 +746,7 @@ async function thinZS(b, W, H, onStatus) {
   }
 }
 
-function traceSkeleton(b, W, H) {
+export function traceSkeleton(b, W, H) {
   const N8 = [-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1];
   const deg = (i) => { let d = 0; for (const o of N8) if (b[i + o]) d++; return d; };
   const seen = new Uint8Array(W * H);

@@ -102,7 +102,8 @@
       </div>
       <textarea id="imp-hint" rows="2" placeholder="Подсказка для ИИ (необязательно): «длина здания 60 м», «это пожарная сигнализация 1 этажа»" hidden></textarea>
       <div class="row" id="imp-persp-row">
-        <button id="imp-persp" disabled title="Щёлкните 4 угла пола здания на картинке и введите его реальные размеры">⬚ Выпрямить перспективу (4 точки)</button>
+        <button id="imp-persp-auto" class="primary" hidden>⬚ Выпрямить по найденному</button>
+        <button id="imp-persp" disabled title="Щёлкните 4 угла пола здания на картинке и введите его реальные размеры">Указать 4 угла вручную</button>
         <button id="imp-persp-reset" class="ghost" hidden>сбросить</button>
       </div>
       <div id="imp-persp-info" class="hint"></div>
@@ -118,12 +119,17 @@
             <option value="panel">Прибор ППК</option>
             <option value="exit_sign">Табло «Выход»</option>
             <option value="camera">Видеокамера</option>
+            <option value="vent_diffuser">Диффузор / решётка вентиляции</option>
+            <option value="vent_fan">Вентилятор</option>
+            <option value="vent_unit">Вентустановка / кондиционер</option>
             <option value="other">Прочее</option>
           </select>
           <button id="imp-sym-add" disabled>+ Обвести образец</button>
         </div>
         <label class="inl">Точность <input type="range" id="imp-sym-thr" min="50" max="95" value="65"> <span id="imp-sym-thr-v">0.65</span></label>
-        <div id="imp-sym-list" class="hint">Выберите тип и обведите один значок на картинке: щёлкните два противоположных угла. Найдутся все такие же.</div>
+        <label class="check"><input type="checkbox" id="imp-ducts" checked> воздуховоды и трубы (цветные линии)</label>
+        <label class="check"><input type="checkbox" id="imp-doors"> двери по разрывам стен (может ошибаться)</label>
+        <div id="imp-sym-list" class="hint">Выберите тип и дважды щёлкните по центру одного значка (или обведите его двумя углами). Найдутся все такие же.</div>
       </div>
       <button id="imp-go" class="primary wide" disabled>Преобразовать в чертёж</button>
       <div class="row">

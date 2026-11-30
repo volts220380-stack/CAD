@@ -38,6 +38,7 @@ export function toDXF(drawing) {
         g(0, 'LINE'); g(8, e.l); g(10, n(e.a[0])); g(20, n(e.a[1])); g(30, 0); g(11, n(e.b[0])); g(21, n(e.b[1])); g(31, 0); break;
       case 'poly':
         g(0, 'POLYLINE'); g(8, e.l); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, e.closed ? 1 : 0);
+        if (e.w) { g(40, n(e.w)); g(41, n(e.w)); }
         for (const [x, y] of e.pts) { g(0, 'VERTEX'); g(8, e.l); g(10, n(x)); g(20, n(y)); g(30, 0); }
         g(0, 'SEQEND'); g(8, e.l); break;
       case 'circle':
@@ -96,7 +97,7 @@ export function toSCR(drawing) {
     layer(e.l);
     switch (e.t) {
       case 'line': cmd('_.LINE', pt(e.a), pt(e.b), ''); break;
-      case 'poly': cmd('_.PLINE', ...e.pts.map(pt), e.closed ? '_C' : ''); break;
+      case 'poly': cmd('_.PLINE', pt(e.pts[0]), ...(e.w ? ['_W', n(e.w), n(e.w)] : []), ...e.pts.slice(1).map(pt), e.closed ? '_C' : ''); break;
       case 'circle': cmd('_.CIRCLE', pt(e.c), n(e.r)); break;
       case 'arc': {
         const rad = (a) => [e.c[0] + e.r * Math.cos((a * Math.PI) / 180), e.c[1] + e.r * Math.sin((a * Math.PI) / 180)];

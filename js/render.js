@@ -103,7 +103,7 @@ export class Viewer {
       ctx.setLineDash(e.l === 'A-GRID' ? [14, 5, 2, 5] : e.l === 'A-FLOR-TERR' && e.t === 'poly' ? [8, 5] : []);
       switch (e.t) {
         case 'line': { const a = S(e.a), b = S(e.b); ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke(); break; }
-        case 'poly': ctx.beginPath(); e.pts.forEach((p, i) => { const [x, y] = S(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); if (e.closed) ctx.closePath(); ctx.stroke(); break;
+        case 'poly': if (e.w) { ctx.lineWidth = Math.max(1.5, e.w * this.scale); ctx.lineJoin = 'round'; } ctx.beginPath(); e.pts.forEach((p, i) => { const [x, y] = S(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); if (e.closed) ctx.closePath(); ctx.stroke(); break;
         case 'circle': { const c = S(e.c); ctx.beginPath(); ctx.arc(c[0], c[1], e.r * this.scale, 0, Math.PI * 2); ctx.stroke(); break; }
         case 'arc': { const c = S(e.c); ctx.beginPath(); ctx.arc(c[0], c[1], e.r * this.scale, -e.a0 * Math.PI / 180, -e.a1 * Math.PI / 180, true); ctx.stroke(); break; }
         case 'text': {

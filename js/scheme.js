@@ -16,11 +16,21 @@ export const BLOCKS = {
   FIRE_PANEL: { desc: 'Прибор приёмно-контрольный', ents: [poly([[-350, -220], [350, -220], [350, 220], [-350, 220]]), text('ППК', [0, 0], 160)] },
   FIRE_EXIT: { desc: 'Световое табло «Выход»', ents: [poly([[-300, -120], [300, -120], [300, 120], [-300, 120]]), text('ВЫХОД', [0, 0], 110)] },
   CCTV: { desc: 'Видеокамера', ents: [poly([[-200, -110], [120, -110], [120, 110], [-200, 110]]), poly([[120, -60], [220, -140], [220, 140], [120, 60]])] },
+  VENT_DIFF: { desc: 'Диффузор / решётка вентиляционная', ents: [poly([[-220, -220], [220, -220], [220, 220], [-220, 220]]), circle(160), line([-160, 0], [160, 0]), line([0, -160], [0, 160])] },
+  VENT_FAN: { desc: 'Вентилятор', ents: [circle(250), poly([[0, 0], [180, 90], [180, -90]]), poly([[0, 0], [-180, 90], [-180, -90]])] },
+  VENT_UNIT: { desc: 'Вентустановка / кондиционер', ents: [poly([[-450, -250], [450, -250], [450, 250], [-450, 250]]), line([-450, -250], [450, 250]), line([-450, 250], [450, -250])] },
   EQUIP: { desc: 'Прочее оборудование', ents: [circle(200), text('?', [0, 0], 220)] },
+};
+export const DUCT_STYLE = {
+  red: { layer: 'M-DUCT-RED', desc: 'Воздуховод / трасса (красная)' },
+  blue: { layer: 'M-DUCT-BLUE', desc: 'Воздуховод / трасса (синяя)' },
+  green: { layer: 'M-DUCT-GREEN', desc: 'Трубопровод / трасса (зелёная)' },
+  yellow: { layer: 'M-DUCT-YELLOW', desc: 'Трасса (жёлтая)' },
 };
 export const DEVICE_TYPES = {
   smoke_detector: 'FIRE_SMOKE', heat_detector: 'FIRE_HEAT', flame_detector: 'FIRE_FLAME', manual_call_point: 'FIRE_MCP',
   siren: 'FIRE_SIREN', panel: 'FIRE_PANEL', exit_sign: 'FIRE_EXIT', camera: 'CCTV', other: 'EQUIP',
+  vent_diffuser: 'VENT_DIFF', vent_fan: 'VENT_FAN', vent_unit: 'VENT_UNIT',
 };
 
 // Раскладывает вставку блока на примитивы (для холста и скрипта .scr)
@@ -257,15 +267,26 @@ export function buildScheme(res, imgW, imgH, mmPerPx) {
     if (d.label) ents.push({ t: 'text', l: 'E-FIRE-IDEN', p: P(d.x + 260 / k, d.y - 260 / k), h: 150, s: String(d.label), al: 'bl' });
   }
 
+  // 7б. воздуховоды / трубопроводы по цветным линиям
+  const ductLen = {};
+  for (const dct of res.ducts || []) {
+    const C = DUCT_STYLE[dct.color] || DUCT_STYLE.red;
+    const pts = dct.pts.map(([x, y]) => P(x, y));
+    const len = pts.reduce((a, p, i) => (i ? a + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0);
+    ductLen[dct.color] = (ductLen[dct.color] || 0) + len;
+    ents.push({ t: 'poly', l: C.layer, pts, closed: false, w: Math.max(100, Math.min(350, (dct.width || 0) * k * 0.8)) });
+  }
+
   // 8. легенда справа
   const names = Object.keys(counts);
-  if (names.length) {
+  const ductNames = Object.keys(ductLen);
+  if (names.length || ductNames.length) {
     const x0 = imgW * k + 1500, yTop = imgH * k;
     const rowH = 700, colW = [900, 5200, 1100];
     const total = colW.reduce((a, b) => a + b, 0);
     const T = 'A-ANNO-LEGN';
     ents.push({ t: 'text', l: T, p: [x0, yTop + 500], h: 300, s: 'Условные обозначения', al: 'bl' });
-    const rows = names.length + 1;
+    const rows = names.length + ductNames.length + 1;
     ents.push({ t: 'poly', l: T, closed: true, pts: [[x0, yTop], [x0 + total, yTop], [x0 + total, yTop - rows * rowH], [x0, yTop - rows * rowH]] });
     for (let r = 1; r < rows; r++) ents.push({ t: 'line', l: T, a: [x0, yTop - r * rowH], b: [x0 + total, yTop - r * rowH] });
     let cx = x0;
@@ -277,6 +298,12 @@ export function buildScheme(res, imgW, imgH, mmPerPx) {
       ents.push({ t: 'text', l: T, p: [x0 + colW[0] + 120, yc - 80], h: 180, s: BLOCKS[n].desc, al: 'bl' });
       ents.push({ t: 'text', l: T, p: [x0 + colW[0] + colW[1] + colW[2] / 2, yc], h: 200, s: String(counts[n]) });
     });
+    ductNames.forEach((n, i) => {
+      const yc = yTop - (names.length + i + 1.5) * rowH, C = DUCT_STYLE[n];
+      ents.push({ t: 'poly', l: C.layer, pts: [[x0 + 150, yc], [x0 + colW[0] - 150, yc]], closed: false, w: 150 });
+      ents.push({ t: 'text', l: T, p: [x0 + colW[0] + 120, yc - 80], h: 180, s: C.desc, al: 'bl' });
+      ents.push({ t: 'text', l: T, p: [x0 + colW[0] + colW[1] + colW[2] / 2, yc], h: 200, s: (ductLen[n] / 1000).toFixed(1) + ' м' });
+    });
   }
-  return { ents, counts };
+  return { ents, counts, ductLen };
 }
