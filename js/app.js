@@ -2,6 +2,7 @@ import { ROOM_TYPES, LAYERS, buildDrawing, generatePlan, normalizePlan } from '.
 import { Viewer } from './render.js';
 import { toDXF, toSCR, download } from './export.js';
 import { openSource, rasterize, pdfVectors, traceRaster, entsBBox, scaleEnts } from './importer.js';
+import { warpPerspective, buildScheme, BLOCKS } from './scheme.js';
 
 const $ = (s) => document.querySelector(s);
 const store = {
@@ -297,8 +298,8 @@ const impMode = () => document.querySelector('input[name=imp-mode]:checked').val
 function syncImportUi() {
   const m = impMode();
   $('#imp-trace-opts').hidden = m !== 'trace';
-  $('#imp-hint').hidden = m !== 'ai';
-  $('#imp-dpi-l').hidden = src?.kind === 'pdf' || m === 'ai';
+  $('#imp-hint').hidden = m !== 'ai' && m !== 'scheme';
+  $('#imp-dpi-l').hidden = src?.kind === 'pdf' || m === 'ai' || m === 'scheme' || !!src?.rect;
   document.querySelector('input[value=vector]').disabled = src && src.kind !== 'pdf';
 }
 document.querySelectorAll('input[name=imp-mode]').forEach((r) => r.onchange = syncImportUi);
@@ -318,6 +319,7 @@ async function loadFile(file) {
     document.querySelector(`input[value=${src.kind === 'pdf' ? 'vector' : 'trace'}]`).checked = true;
     syncImportUi();
     $('#imp-go').disabled = false;
+    await showPreview();
     impStatus('Файл загружен. Выберите способ и нажмите «Преобразовать».', 'ok');
   } catch (err) {
     console.error(err);
@@ -335,10 +337,68 @@ stage.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.
 stage.addEventListener('dragleave', (e) => { if (e.target === stage || !stage.contains(e.relatedTarget)) stage.classList.remove('dragover'); });
 stage.addEventListener('drop', (e) => { e.preventDefault(); stage.classList.remove('dragover'); loadFile(e.dataTransfer.files[0]); });
 
+// предпросмотр исходника как подложки — по нему можно указать углы для выпрямления
+async function showPreview() {
+  const pageNo = Math.min(src.pages, Math.max(1, +$('#imp-page').value || 1));
+  const r = await rasterize(src, pageNo, src.kind === 'pdf' ? 150 : +$('#imp-dpi').value || 150, 3000);
+  src.preview = { ...r, pageNo };
+  src.rect = null;
+  $('#imp-persp-reset').hidden = true; $('#imp-persp-info').textContent = '';
+  const k = r.mmPerPx * (+$('#imp-scale').value || 100);
+  viewer.showUnderlay = true; $('#imp-under').checked = true;
+  showImported([], src.name, { img: r.canvas, x0: 0, y0: 0, x1: r.canvas.width * k, y1: r.canvas.height * k, k });
+  $('#imp-persp').disabled = false;
+  syncImportUi();
+}
+$('#imp-page').onchange = () => src && showPreview();
+
+$('#imp-persp').onclick = () => {
+  if (!src?.preview) return;
+  const base = src.rect ? null : drawing.underlay;
+  if (!base) { impStatus('Сначала сбросьте текущее выпрямление.', 'err'); return; }
+  const pts = [];
+  cv.classList.add('pick');
+  impStatus('Щёлкните 4 угла пола здания (контур, который на плане — прямоугольник). Esc — отмена.');
+  cmdCur('_PERSPECTIVE  Угол 1 из 4:');
+  viewer.pick = (w) => {
+    pts.push(w);
+    drawing.ents.push({ t: 'circle', l: 'A-GRID', c: w, r: (base.x1 - base.x0) / 150 });
+    if (pts.length > 1) drawing.ents.push({ t: 'line', l: 'A-GRID', a: pts.at(-2), b: w });
+    viewer.draw();
+    if (pts.length < 4) { cmdCur(`_PERSPECTIVE  Угол ${pts.length + 1} из 4:`); return; }
+    viewer.pick = null; cv.classList.remove('pick'); cmdCur('');
+    const H = src.preview.canvas.height;
+    const px = pts.map(([x, y]) => [x / base.k, H - y / base.k]);
+    const side = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const wPx = (side(px[0], px[1]) + side(px[2], px[3])) / 2, hPx = (side(px[1], px[2]) + side(px[3], px[0])) / 2;
+    const guess = `${Math.round(Math.max(wPx, hPx) * base.k / 100) * 100}×${Math.round(Math.min(wPx, hPx) * base.k / 100) * 100}`;
+    const ans = prompt('Реальные размеры выделенного контура, мм (длинная × короткая сторона):', guess);
+    const m = String(ans || '').replace(/\s/g, '').match(/(\d+(?:[.,]\d+)?)[x×хХ*](\d+(?:[.,]\d+)?)/);
+    if (!m) { drawing.ents = []; viewer.draw(); impStatus('Выпрямление отменено.'); return; }
+    let A = parseFloat(m[1].replace(',', '.')), B = parseFloat(m[2].replace(',', '.'));
+    // длинная сторона — та, что длиннее на картинке
+    const longIsW = wPx >= hPx;
+    const realW = longIsW ? A : B, realH = longIsW ? B : A;
+    const outW = Math.round(Math.min(3000, Math.max(1200, wPx * 1.3))), outH = Math.round(outW * realH / realW);
+    impStatus('Выпрямляю…');
+    setTimeout(() => {
+      const c = warpPerspective(src.preview.canvas, px, outW, outH);
+      src.rect = { canvas: c, mmPerPx: realW / outW };
+      const k = src.rect.mmPerPx;
+      showImported([], src.name, { img: c, x0: 0, y0: 0, x1: c.width * k, y1: c.height * k, k });
+      $('#imp-persp-reset').hidden = false;
+      $('#imp-persp-info').textContent = `Выпрямлено: ${realW}×${realH} мм (${outW}×${outH} px). Масштаб берётся из размеров.`;
+      impStatus('Перспектива исправлена. Выберите способ и нажмите «Преобразовать».', 'ok');
+      syncImportUi();
+    }, 30);
+  };
+};
+$('#imp-persp-reset').onclick = () => showPreview();
+
 function showImported(ents, title, underlay) {
   importMode = true;
   viewer.selected = null;
-  const bb = entsBBox(ents);
+  const bb = ents.length ? entsBBox(ents) : underlay ? { x0: underlay.x0, y0: underlay.y0, x1: underlay.x1, y1: underlay.y1 } : entsBBox(ents);
   drawing = { plan: { title, rooms: [] }, ents, bbox: bb, underlay };
   for (const l of ['IMP-WALLS', 'IMP-WALLS-FILL', 'IMP-LINES', 'IMP-CURVES', 'IMP-FILL', 'IMP-TEXT']) viewer.hidden.delete(l);
   renderLayers();
@@ -364,7 +424,7 @@ $('#imp-go').onclick = async () => {
         return;
       }
       impStatus('Готовлю изображение…');
-      const { canvas } = await rasterize(src, pageNo, 200, 1568);
+      const canvas = src.rect ? src.rect.canvas : (await rasterize(src, pageNo, 200, 1568)).canvas;
       const data = canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
       const { askClaude } = await import('./ai.js');
       cmdCur('_CLAUDE распознать ' + src.name);
@@ -375,9 +435,41 @@ $('#imp-go').onclick = async () => {
       return;
     }
     let ents, underlay = null, info;
-    const pre = await rasterize(src, pageNo, src.kind === 'pdf' ? 200 : +$('#imp-dpi').value || 150, mode === 'trace' ? 5000 : 2500);
-    const k = pre.mmPerPx * N;
-    underlay = { img: pre.canvas, x0: 0, y0: 0, x1: pre.canvas.width * k, y1: pre.canvas.height * k };
+    if (mode === 'scheme') {
+      if (!keyInput.value.trim()) {
+        document.querySelector('.tab[data-tab=ai]').click(); $('#key-box').open = true; keyInput.focus();
+        $('#ai-status').className = 'status err'; $('#ai-status').textContent = 'Для распознавания схемы нужен ключ API Anthropic.';
+        return;
+      }
+      const base = src.rect ? src.rect : await rasterize(src, pageNo, 200, 3000);
+      const sc = Math.min(1, 1568 / Math.max(base.canvas.width, base.canvas.height));
+      const sent = document.createElement('canvas');
+      sent.width = Math.round(base.canvas.width * sc); sent.height = Math.round(base.canvas.height * sc);
+      const sx = sent.getContext('2d'); sx.fillStyle = '#fff'; sx.fillRect(0, 0, sent.width, sent.height); sx.drawImage(base.canvas, 0, 0, sent.width, sent.height);
+      const { askScheme } = await import('./ai.js');
+      cmdCur('_CLAUDE распознать схему ' + src.name);
+      const res = await askScheme({ apiKey: keyInput.value.trim(), model: $('#ai-model').value, image: sent.toDataURL('image/jpeg', 0.92).split(',')[1], width: sent.width, height: sent.height, hint: $('#imp-hint').value.trim(), onStatus: (t) => impStatus(t) });
+      let kk;
+      if (src.rect) kk = src.rect.mmPerPx / sc;
+      else {
+        const xs = (res.walls || []).flatMap((w) => [w.x1, w.x2]);
+        const span = xs.length ? Math.max(...xs) - Math.min(...xs) : sent.width;
+        kk = res.building_width_mm > 1000 && span > 10 ? res.building_width_mm / span : (base.mmPerPx / sc) * N;
+      }
+      const built = buildScheme(res, sent.width, sent.height, kk);
+      ents = built.ents;
+      underlay = { img: sent, x0: 0, y0: 0, x1: sent.width * kk, y1: sent.height * kk, k: kk };
+      const cnt = Object.entries(built.counts).map(([n, c]) => `${BLOCKS[n].desc.toLowerCase()}: ${c}`).join(', ');
+      info = `стен ${res.walls.length}, дверей ${res.doors.length}, окон ${res.windows.length}, помещений ${res.rooms.length}` + (cnt ? `; оборудование: ${cnt}` : '');
+      logMsg(`<b>✳ Claude:</b> ${esc(res.comment || 'Схема распознана.')}`);
+      showImported(ents, res.title || title, underlay);
+      impStatus(`Готово за ${((performance.now() - t0) / 1000).toFixed(1)} с: ${info}. Проверьте по подложке и скачайте DXF.`, 'ok');
+      cmdLog(`Команда: _IMPORT  ${src.name} → ${ents.length} объектов`);
+      return;
+    }
+    const pre = src.rect ? src.rect : await rasterize(src, pageNo, src.kind === 'pdf' ? 200 : +$('#imp-dpi').value || 150, mode === 'trace' ? 5000 : 2500);
+    const k = src.rect ? pre.mmPerPx : pre.mmPerPx * N;
+    underlay = { img: pre.canvas, x0: 0, y0: 0, x1: pre.canvas.width * k, y1: pre.canvas.height * k, k };
     if (mode === 'vector') {
       if (src.kind !== 'pdf') throw new Error('Векторы есть только в PDF. Выберите «Трассировка».');
       ents = await pdfVectors(src, pageNo, N, (t) => impStatus(t));
@@ -387,7 +479,7 @@ $('#imp-go').onclick = async () => {
       } else info = `векторов: ${ents.length}`;
     }
     if (!info) {
-      const r = await traceRaster(pre.canvas, pre.mmPerPx, N, {
+      const r = await traceRaster(pre.canvas, pre.mmPerPx, src.rect ? 1 : N, {
         threshold: +$('#imp-thr').value, invert: $('#imp-invert').checked, ocr: $('#imp-ocr').checked, ocrVertical: $('#imp-ocr-v').checked,
       }, (t) => impStatus(t));
       ents = r.ents;

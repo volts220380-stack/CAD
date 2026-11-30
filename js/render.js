@@ -1,5 +1,6 @@
 // Отрисовка чертежа на canvas: режим «Модель» (тёмный, как в AutoCAD) и «Лист» (печать)
 import { LAYERS, expandDim } from './geometry.js';
+import { expandInsert } from './scheme.js';
 
 const ACI = { 1: '#ff3b30', 2: '#ffd60a', 3: '#32d74b', 4: '#40c8e0', 5: '#4c7dff', 6: '#ff4fd8', 7: '#f2f2f2', 8: '#6b6f78' };
 
@@ -87,7 +88,7 @@ export class Viewer {
     const ents = [];
     for (const e of this.drawing.ents) {
       if (this.hidden.has(e.l)) continue;
-      if (e.t === 'dim') ents.push(...expandDim(e)); else ents.push(e);
+      if (e.t === 'dim') ents.push(...expandDim(e)); else if (e.t === 'insert') ents.push(...expandInsert(e)); else ents.push(e);
     }
     // сначала заливки
     for (const e of ents) {

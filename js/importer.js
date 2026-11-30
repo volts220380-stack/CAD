@@ -754,6 +754,6 @@ export function scaleEnts(ents, f) {
     if (e.pts) e.pts = e.pts.map(s);
     if (e.a) { e.a = s(e.a); e.b = s(e.b); }
     if (e.c) { e.c = s(e.c); e.r *= f; }
-    if (e.p) { e.p = s(e.p); e.h *= f; }
+    if (e.p) { e.p = s(e.p); if (e.h !== undefined) e.h *= f; }
   }
 }

@@ -1,5 +1,6 @@
 // Экспорт в AutoCAD: DXF (R12, открывается в любой версии) и скрипт команд .SCR
 import { LAYERS, expandDim } from './geometry.js';
+import { BLOCKS, expandInsert } from './scheme.js';
 
 // Кириллицу кодируем как \U+XXXX — AutoCAD понимает это в DXF и в командах.
 const uni = (s) => String(s).replace(/[^\x20-\x7e]/g, (ch) => '\\U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'));
@@ -31,9 +32,6 @@ export function toDXF(drawing) {
   g(0, 'ENDTAB');
   g(0, 'ENDSEC');
 
-  g(0, 'SECTION'); g(2, 'BLOCKS'); g(0, 'ENDSEC');
-
-  g(0, 'SECTION'); g(2, 'ENTITIES');
   const ent = (e) => {
     switch (e.t) {
       case 'line':
@@ -62,8 +60,21 @@ export function toDXF(drawing) {
         break;
       case 'dim':
         expandDim(e).forEach(ent); break;
+      case 'insert':
+        g(0, 'INSERT'); g(8, e.l); g(2, e.name); g(10, n(e.p[0])); g(20, n(e.p[1])); g(30, 0);
+        g(41, n(e.s || 1)); g(42, n(e.s || 1)); g(43, 1); g(50, n(e.rot || 0)); break;
     }
   };
+  // блоки: определения только используемых
+  g(0, 'SECTION'); g(2, 'BLOCKS');
+  for (const name of [...new Set(drawing.ents.filter((e) => e.t === 'insert').map((e) => e.name))]) {
+    if (!BLOCKS[name]) continue;
+    g(0, 'BLOCK'); g(8, '0'); g(2, name); g(70, 0); g(10, 0); g(20, 0); g(30, 0); g(3, name);
+    BLOCKS[name].ents.forEach(ent);
+    g(0, 'ENDBLK'); g(8, '0');
+  }
+  g(0, 'ENDSEC');
+  g(0, 'SECTION'); g(2, 'ENTITIES');
   drawing.ents.forEach(ent);
   g(0, 'ENDSEC');
   g(0, 'EOF');
@@ -80,7 +91,8 @@ export function toSCR(drawing) {
   for (const l of LAYERS) cmd('_.-LAYER', '_M', l.name, '_C', l.color, l.name, '');
   let cur = null;
   const layer = (name) => { if (name !== cur) { cmd('_.CLAYER', name); cur = name; } };
-  for (const e of drawing.ents) {
+  const flat = drawing.ents.flatMap((e) => (e.t === 'insert' ? expandInsert(e) : [e]));
+  for (const e of flat) {
     layer(e.l);
     switch (e.t) {
       case 'line': cmd('_.LINE', pt(e.a), pt(e.b), ''); break;

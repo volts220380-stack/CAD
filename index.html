@@ -87,6 +87,7 @@
       <div class="lbl">Способ</div>
       <label class="radio"><input type="radio" name="imp-mode" value="vector"> <span><b>Векторы PDF</b>: точные линии и тексты из PDF, выгруженного из CAD</span></label>
       <label class="radio"><input type="radio" name="imp-mode" value="trace" checked> <span><b>Трассировка</b>: линии, стены, дуги и надписи из картинки или скана</span></label>
+      <label class="radio"><input type="radio" name="imp-mode" value="scheme"> <span><b>3D-вид / схема (ИИ)</b>: рендеры, изометрия, скриншоты SCADA: стены, двери, окна, лестницы, подписи и оборудование (извещатели, ИПР) блоками</span></label>
       <label class="radio"><input type="radio" name="imp-mode" value="ai"> <span><b>Распознать планировку (ИИ)</b>: Claude соберёт редактируемый план с дверями, окнами, мебелью и размерами</span></label>
       <div class="grid2">
         <label>Масштаб 1:<input type="number" id="imp-scale" min="1" value="100"></label>
@@ -98,7 +99,12 @@
         <label class="check"><input type="checkbox" id="imp-ocr-v" checked> в т.ч. вертикальные (размеры)</label>
         <label class="check"><input type="checkbox" id="imp-invert"> светлые линии на тёмном фоне</label>
       </div>
-      <textarea id="imp-hint" rows="2" placeholder="Подсказка для ИИ (необязательно): «общая ширина дома 12 м»" hidden></textarea>
+      <textarea id="imp-hint" rows="2" placeholder="Подсказка для ИИ (необязательно): «длина здания 60 м», «это пожарная сигнализация 1 этажа»" hidden></textarea>
+      <div class="row" id="imp-persp-row">
+        <button id="imp-persp" disabled title="Щёлкните 4 угла пола здания на картинке и введите его реальные размеры">⬚ Выпрямить перспективу (4 точки)</button>
+        <button id="imp-persp-reset" class="ghost" hidden>сбросить</button>
+      </div>
+      <div id="imp-persp-info" class="hint"></div>
       <button id="imp-go" class="primary wide" disabled>Преобразовать в чертёж</button>
       <div class="row">
         <button id="imp-cal" disabled title="Укажите две точки на чертеже и введите реальное расстояние">📏 Калибровка по 2 точкам</button>
