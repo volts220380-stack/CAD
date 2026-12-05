@@ -109,6 +109,7 @@
       <div id="imp-persp-info" class="hint"></div>
       <div id="imp-sym-box" class="opts" hidden>
         <div class="lbl">Оборудование по образцу</div>
+        <button id="imp-sym-auto" class="primary" disabled>🔍 Найти значки автоматически</button>
         <div class="row">
           <select id="imp-sym-type">
             <option value="smoke_detector">Извещатель дымовой</option>
@@ -129,7 +130,7 @@
         <label class="inl">Точность <input type="range" id="imp-sym-thr" min="50" max="95" value="65"> <span id="imp-sym-thr-v">0.65</span></label>
         <label class="check"><input type="checkbox" id="imp-ducts" checked> воздуховоды и трубы (цветные линии)</label>
         <label class="check"><input type="checkbox" id="imp-doors"> двери по разрывам стен (может ошибаться)</label>
-        <div id="imp-sym-list" class="hint">Выберите тип и дважды щёлкните по центру одного значка (или обведите его двумя углами). Найдутся все такие же.</div>
+        <div id="imp-sym-list" class="hint">Нажмите «Найти значки автоматически» — повторяющиеся значки найдутся и сгруппируются, останется выбрать их тип. Или выберите тип и дважды щёлкните по одному значку.</div>
       </div>
       <button id="imp-go" class="primary wide" disabled>Преобразовать в чертёж</button>
       <div class="row">

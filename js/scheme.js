@@ -263,7 +263,7 @@ export function buildScheme(res, imgW, imgH, mmPerPx) {
   for (const d of res.devices || []) {
     const name = DEVICE_TYPES[d.type] || 'EQUIP';
     counts[name] = (counts[name] || 0) + 1;
-    ents.push({ t: 'insert', l: 'E-FIRE', name, p: P(d.x, d.y), s: 1, rot: 0 });
+    ents.push({ t: 'insert', l: /^vent_/.test(d.type) ? 'M-HVAC-EQPM' : 'E-FIRE', name, p: P(d.x, d.y), s: 1, rot: 0 });
     if (d.label) ents.push({ t: 'text', l: 'E-FIRE-IDEN', p: P(d.x + 260 / k, d.y - 260 / k), h: 150, s: String(d.label), al: 'bl' });
   }
 

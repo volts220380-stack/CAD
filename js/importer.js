@@ -287,6 +287,8 @@ export async function ocrLines(canvas, opt, onStatus) {
         if (text === '№') return;
         if (/^[a-z]{1,3}$/i.test(text) && conf < 90) return; // латинские обрывки — шум
         if (opt.cyrillic && !/[а-яё]/i.test(text) && !/^[\d№.,:×x\-+ ]+$/i.test(text) && conf < 88) return;
+        // осмысленная надпись: слово от 3 букв, «№ N» или число от 2 цифр (обрывки вроде «та №» — шум)
+        if (opt.cyrillic && !/[а-яё]{3,}/i.test(text) && !/№\s*\d/.test(text) && !/\d{2,}/.test(text)) return;
         if (hh / sc < 5 || hh / sc > Math.min(W, H) * 0.08) return;
         const base = ln.baseline && ln.baseline.y0 > y0 ? Math.min(y1, ln.baseline.y0 + ((ln.baseline.y1 - ln.baseline.y0) * (x0 - ln.baseline.x0)) / Math.max(1, ln.baseline.x1 - ln.baseline.x0)) : y1 - hh * 0.2;
         const cap = Math.max(3, (base - y0) * 0.95);

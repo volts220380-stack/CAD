@@ -127,3 +127,8 @@ code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
 .tab { font-size: 12px; }
 .stage.dragover::after { content: 'Отпустите файл: PDF или изображение'; position: absolute; inset: 0; display: grid; place-items: center; background: rgba(232,116,59,.18); border: 2px dashed var(--accent); font-size: 18px; pointer-events: none; }
 #cv.pick { cursor: cell; }
+
+.symrow { display: flex; align-items: center; gap: 6px; }
+.symrow canvas { width: 28px; height: 28px; border-radius: 4px; background: #fff; flex: none; }
+.symrow select { flex: 1; min-width: 0; padding: 4px 6px; font-size: 12px; }
+.symrow b { min-width: 24px; text-align: right; }

@@ -3,7 +3,7 @@ import { Viewer } from './render.js';
 import { toDXF, toSCR, download } from './export.js';
 import { openSource, rasterize, pdfVectors, traceRaster, entsBBox, scaleEnts } from './importer.js';
 import { warpPerspective, buildScheme, BLOCKS, DEVICE_TYPES } from './scheme.js';
-import { detectWalls, findSymbols, detectBuilding, detectColorLines, autoSymbolBox, insidePoly } from './scheme-cv.js';
+import { detectWalls, findSymbols, detectBuilding, detectColorLines, autoSymbolBox, insidePoly, discoverSymbols, snapDuctEnds } from './scheme-cv.js';
 import { ocrLines } from './importer.js';
 
 const $ = (s) => document.querySelector(s);
@@ -345,6 +345,7 @@ async function showPreview() {
   const pageNo = Math.min(src.pages, Math.max(1, +$('#imp-page').value || 1));
   const r = await rasterize(src, pageNo, src.kind === 'pdf' ? 150 : +$('#imp-dpi').value || 150, 3000);
   src.preview = { ...r, pageNo };
+  src.ocr = null;
   src.rect = null;
   samples = []; renderSamples();
   $('#imp-persp-reset').hidden = true; $('#imp-persp-info').textContent = '';
@@ -434,19 +435,57 @@ function sampleMarkers() {
 function renderSamples() {
   const box = $('#imp-sym-list');
   $('#imp-sym-add').disabled = !src?.preview;
-  if (!samples.length) { box.textContent = 'Выберите тип и дважды щёлкните по центру одного значка (или обведите его двумя углами). Найдутся все такие же.'; }
+  $('#imp-sym-auto').disabled = !src?.preview;
+  if (!samples.length) { box.textContent = 'Нажмите «Найти значки автоматически» — повторяющиеся значки найдутся и сгруппируются, останется выбрать их тип. Или выберите тип и дважды щёлкните по одному значку.'; }
   else {
     box.innerHTML = '';
     samples.forEach((sm, i) => {
-      const row = document.createElement('div'); row.className = 'row';
-      row.innerHTML = `<span>${esc($('#imp-sym-type').querySelector(`option[value=${sm.type}]`).textContent)}: <b>${sm.hits.length}</b></span>`;
-      const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕';
+      const row = document.createElement('div'); row.className = 'symrow';
+      const th = document.createElement('canvas'); th.width = 56; th.height = 56;
+      th.getContext('2d').drawImage(src.preview.canvas, sm.tpl.x, sm.tpl.y, sm.tpl.w, sm.tpl.h, 0, 0, 56, 56);
+      const sel = document.createElement('select');
+      sel.innerHTML = $('#imp-sym-type').innerHTML; sel.value = sm.type;
+      sel.onchange = () => { sm.type = sel.value; renderSamples(); };
+      const cnt = document.createElement('b'); cnt.textContent = sm.hits.length;
+      const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕'; del.title = 'Удалить группу';
       del.onclick = () => { samples.splice(i, 1); renderSamples(); };
-      row.appendChild(del); box.appendChild(row);
+      row.append(th, sel, cnt, del); box.appendChild(row);
     });
   }
   if (importMode && drawing && !drawing.final) { drawing.ents = sampleMarkers(); viewer.draw(); }
 }
+// OCR исходника считаем один раз и переиспользуем (поиск значков, преобразование)
+async function getOcr() {
+  const key = String($('#imp-ocr-v').checked);
+  if (src.ocr && src.ocr.key === key) return src.ocr.lines;
+  const lines = await ocrLines(src.preview.canvas, { ocrVertical: $('#imp-ocr-v').checked, whiteText: true, cyrillic: true, dict: true }, (t) => impStatus(t));
+  src.ocr = { key, lines };
+  return lines;
+}
+async function autoSymbols() {
+  const lines = $('#imp-ocr').checked ? await getOcr() : [];
+  const exclude = lines.map((l) => [l.box[0] - 4, l.box[1] - 4, l.box[2] + 4, l.box[3] + 4]);
+  const groups = await discoverSymbols(src.preview.canvas, { exclude }, (t) => impStatus(t));
+  const used = (h) => samples.some((sm) => sm.hits.some((q) => Math.hypot(q.x - h.x, q.y - h.y) < Math.max(q.r, h.r)));
+  let added = 0;
+  for (const gr of groups) {
+    const hits = gr.hits.filter((h) => !used(h));
+    if (hits.length < 3) continue;
+    samples.push({ type: gr.guess, tpl: gr.tpl, hits, auto: true }); added++;
+  }
+  renderSamples();
+  return added;
+}
+$('#imp-sym-auto').onclick = async () => {
+  if (!src?.preview) return;
+  const btn = $('#imp-sym-auto'); btn.disabled = true;
+  try {
+    if (drawing.final) { showImported(sampleMarkers(), src.name, drawing.underlay); drawing.final = false; }
+    const n = await autoSymbols();
+    impStatus(n ? `Найдено видов значков: ${n}. Выберите тип каждой группы в списке (по миниатюре), лишние удалите ✕.` : 'Повторяющихся значков не найдено. Укажите образец вручную: двойной щелчок по значку.', n ? 'ok' : 'err');
+  } catch (e) { console.error(e); impStatus('Ошибка поиска: ' + e.message, 'err'); }
+  finally { btn.disabled = false; }
+};
 async function runSample(sm) {
   sm.hits = await findSymbols(src.preview.canvas, sm.tpl, { threshold: +$('#imp-sym-thr').value / 100 }, (t) => impStatus(t));
 }
@@ -523,10 +562,11 @@ $('#imp-go').onclick = async () => {
     if (mode === 'cvscheme') {
       const b = symBase();
       const C = b.canvas, kk = b.mmPerPx;
+      if (!samples.length) { impStatus('Образцы не указаны — ищу значки автоматически…'); await autoSymbols(); }
       let texts = [], exclude = [];
       for (const sm of samples) for (const h of hitsOnPlan(sm)) exclude.push([h.x - h.r * 1.25, h.y - h.r * 1.25, h.x + h.r * 1.25, h.y + h.r * 1.25]);
       if ($('#imp-ocr').checked) {
-        const lines = await ocrLines(src.preview.canvas, { ocrVertical: $('#imp-ocr-v').checked, whiteText: true, cyrillic: true, dict: true }, (t) => impStatus(t));
+        const lines = await getOcr();
         const symSrc = samples.flatMap((sm) => sm.hits);
         const W0 = src.rect ? src.rect.canvas.width : C.width, H0 = src.rect ? src.rect.canvas.height : C.height;
         for (const ln of lines) {
@@ -568,6 +608,7 @@ $('#imp-go').onclick = async () => {
         const add = Math.hypot(corner[0] - best.x, corner[1] - best.y) > 1 ? [corner, [best.x, best.y]] : [[best.x, best.y]];
         if (end) dct.pts.push(...add); else dct.pts.unshift(...add.reverse());
       }
+      snapDuctEnds(ducts, b.real ? 1500 / kk : Math.max(C.width, C.height) * 0.03);
       const built = buildScheme({ walls: wr.walls, doors: wr.doors, windows: [], stairs: [], rooms: [], texts, devices, ducts }, C.width, C.height, kk);
       ents = built.ents;
       underlay = { img: C, x0: 0, y0: 0, x1: C.width * kk, y1: C.height * kk, k: kk };
